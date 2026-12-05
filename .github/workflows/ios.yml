@@ -1,0 +1,58 @@
+name: iOS Verification
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  promotion:
+    name: Enforce dev -> main promotion
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify PR head branch is dev
+        run: |
+          if [ "${{ github.head_ref }}" != "dev" ]; then
+            echo "Only PRs from dev may target main (got: ${{ github.head_ref }})"
+            exit 1
+          fi
+
+  secret-and-manifest-scan:
+    name: Secret Scan & Manifest Lint
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run release source hygiene scan
+        run: bash scripts/scan-release-source.sh
+      - name: Validate plist, entitlements, and privacy manifests
+        run: |
+          plutil -lint App/Info.plist
+          plutil -lint App/WeShirt.entitlements
+          plutil -lint App/PrivacyInfo.xcprivacy
+          plutil -lint Widgets/Info.plist
+          plutil -lint Widgets/WeShirtWidgets.entitlements
+          plutil -lint Widgets/PrivacyInfo.xcprivacy
+          plutil -lint Config/ExportOptions-TestFlight.plist
+      - name: Validate project.yml syntax
+        run: |
+          ruby -ryaml -e 'data = YAML.load_file("project.yml"); raise "invalid project.yml" unless data["name"] == "WeShirt"'
+
+  swift-packages:
+    name: SwiftPM Core & 3D Unit Tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test WeShirtCore
+        working-directory: Packages/WeShirtCore
+        run: swift test
+      - name: Test WeShirtRoomCore
+        working-directory: Packages/WeShirtRoomCore
+        run: swift test
+      - name: Test WeShirtRoomMetal
+        working-directory: Packages/WeShirtRoomMetal
+        run: swift test

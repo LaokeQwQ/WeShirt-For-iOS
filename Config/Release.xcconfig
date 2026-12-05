@@ -1,0 +1,8 @@
+#include "Base.xcconfig"
+
+WESHIRT_APNS_ENV = production
+WESHIRT_APS_ENTITLEMENT = production
+WESHIRT_ALLOW_ENDPOINT_OVERRIDE = 0
+WESHIRT_BASE_URL = https:/$()/weshirt.laoker.cc
+
+#include? "Local.xcconfig"
