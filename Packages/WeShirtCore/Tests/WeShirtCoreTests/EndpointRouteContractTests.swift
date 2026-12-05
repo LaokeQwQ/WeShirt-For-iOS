@@ -80,6 +80,70 @@ final class EndpointRouteContractTests: XCTestCase {
         return try XCTUnwrap(obj as? [String: Any])
     }
 
+    func testNativeLoginMembershipAndInvitationFollowServerContract() async throws {
+        let testId = UUID().uuidString
+        defer { MockURLProtocol.unregister(id: testId) }
+        let challengeId = String(repeating: "A", count: 43)
+        let state = String(repeating: "B", count: 22)
+        let verifier = String(repeating: "C", count: 43)
+        let invite = "https://h5.dingtalk.com/invite-page/index.html?corpId=dingdemo12345678&inviteCode=SampleInvite123"
+        let client = makeClient(testId: testId) { req in
+            XCTAssertNil(req.authorization)
+            switch (req.method, req.path) {
+            case ("POST", "/api/mobile/auth/challenge"):
+                let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: req.body) as? [String: String])
+                XCTAssertEqual(Set(body.keys), ["installationId", "state", "codeChallenge", "platform", "bundleId"])
+                XCTAssertEqual(body["platform"], "ios")
+                return (200, Data("""
+                    {"challengeId":"\(challengeId)","state":"\(state)","expiresIn":180,"provider":{
+                      "clientId":"fixture-client","scope":"openid","bundleId":"com.laoke.weshirt","redirectUri":"https://example.com/auth/ios-callback"
+                    }}
+                    """.utf8))
+            case ("POST", "/api/mobile/auth/exchange"):
+                let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: req.body) as? [String: String])
+                XCTAssertEqual(body, ["challengeId": challengeId, "state": state, "codeVerifier": verifier, "authCode": "fixture-code"])
+                return (403, Data(#"{"error":{"code":"account_not_in_org","message":"请先加入钉钉组织"}}"#.utf8))
+            case ("POST", "/api/mobile/auth/refresh"), ("POST", "/api/mobile/auth/logout"):
+                let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: req.body) as? [String: String])
+                XCTAssertEqual(body, ["refreshToken": "fixture-refresh", "installationId": "installation_fixture"])
+                return (200, Data(#"{"ok":true,"accessToken":"fixture-access","refreshToken":"fixture-rotated"}"#.utf8))
+            case ("GET", "/api/site"):
+                return (200, Data("""
+                    {"name":"Fixture","dingTalkJoinUrl":"\(invite)"}
+                    """.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+
+        let challenge = try await client.createNativeLoginChallenge(
+            NativeLoginChallengeRequest(installationId: "installation_fixture", state: state, codeChallenge: verifier)
+        )
+        XCTAssertEqual(challenge.provider.clientId, "fixture-client")
+        XCTAssertEqual(challenge.challengeId, challengeId)
+
+        do {
+            _ = try await client.exchangeNativeLogin(
+                MobileAuthExchangeRequest(challengeId: challengeId, authCode: "fixture-code", state: state, codeVerifier: verifier)
+            )
+            XCTFail("Expected membership rejection")
+        } catch let error as APIError {
+            XCTAssertTrue(error.requiresDingTalkOrganization)
+        }
+        XCTAssertFalse(APIError(status: 403, code: "account_disabled", message: "").requiresDingTalkOrganization)
+        XCTAssertFalse(APIError(status: 503, code: "mobile_directory_unavailable", message: "").requiresDingTalkOrganization)
+        let session = try await client.refreshMobileToken(refreshToken: "fixture-refresh", installationId: "installation_fixture")
+        XCTAssertEqual(session.refreshToken, "fixture-rotated")
+        try await client.logoutMobile(refreshToken: "fixture-refresh", installationId: "installation_fixture")
+
+        let site = try await client.fetchSiteConfig()
+        XCTAssertEqual(site.dingTalkOrganizationInvite?.absoluteString, invite)
+        XCTAssertNil(SiteConfig().dingTalkOrganizationInvite)
+        XCTAssertNil(SiteConfig(dingTalkJoinUrl: invite.replacingOccurrences(of: "https:", with: "http:")).dingTalkOrganizationInvite)
+        XCTAssertNil(SiteConfig(dingTalkJoinUrl: invite.replacingOccurrences(of: "h5.dingtalk.com", with: "h5.dingtalk.com.example.org")).dingTalkOrganizationInvite)
+        XCTAssertNil(SiteConfig(dingTalkJoinUrl: invite + "&inviteCode=second").dingTalkOrganizationInvite)
+    }
+
     func testAccountProfilePermissionsAndNotifyRoutes() async throws {
         let testId = UUID().uuidString
         defer { MockURLProtocol.unregister(id: testId) }

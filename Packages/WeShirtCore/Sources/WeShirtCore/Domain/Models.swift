@@ -56,27 +56,48 @@ public struct SiteConfig: Codable, Equatable, Sendable {
     public let schoolLabel: String?
     public let buildings: [BuildingOption]
     public let publicBoardReadUrl: String?
+    public let dingTalkJoinUrl: String?
 
     public init(
         name: String = "WeShirt",
         iconUrl: String? = nil,
         schoolLabel: String? = nil,
         buildings: [BuildingOption] = [],
-        publicBoardReadUrl: String? = nil
+        publicBoardReadUrl: String? = nil,
+        dingTalkJoinUrl: String? = nil
     ) {
         self.name = name
         self.iconUrl = iconUrl
         self.schoolLabel = schoolLabel
         self.buildings = buildings
         self.publicBoardReadUrl = publicBoardReadUrl
+        self.dingTalkJoinUrl = dingTalkJoinUrl
     }
 
     public var enabledBuildings: [BuildingOption] {
         buildings.filter(\.enabled)
     }
 
+    public var dingTalkOrganizationInvite: URL? {
+        guard let value = dingTalkJoinUrl, value.count <= 2048,
+              let components = URLComponents(string: value),
+              components.scheme?.lowercased() == "https",
+              components.host?.lowercased() == "h5.dingtalk.com",
+              components.port == nil || components.port == 443,
+              components.user == nil, components.password == nil, components.fragment == nil,
+              components.path == "/invite-page/index.html",
+              let fields = components.queryItems,
+              fields.allSatisfy({ ["corpId", "inviteCode", "dtaction", "org_name"].contains($0.name) }) else { return nil }
+        let corporateIds = fields.filter { $0.name == "corpId" }
+        let inviteCodes = fields.filter { $0.name == "inviteCode" }
+        guard corporateIds.count == 1, inviteCodes.count == 1,
+              corporateIds.first?.value?.range(of: "^ding[A-Za-z0-9_-]{8,100}$", options: .regularExpression) != nil,
+              inviteCodes.first?.value?.range(of: "^[A-Za-z0-9_-]{4,128}$", options: .regularExpression) != nil else { return nil }
+        return components.url
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case name, iconUrl, schoolLabel, buildings, publicBoardReadUrl
+        case name, iconUrl, schoolLabel, buildings, publicBoardReadUrl, dingTalkJoinUrl
     }
 
     public init(from decoder: any Decoder) throws {
@@ -86,6 +107,7 @@ public struct SiteConfig: Codable, Equatable, Sendable {
         schoolLabel = try c.decodeIfPresent(String.self, forKey: .schoolLabel)
         buildings = try c.decodeIfPresent([BuildingOption].self, forKey: .buildings) ?? []
         publicBoardReadUrl = try c.decodeIfPresent(String.self, forKey: .publicBoardReadUrl)
+        dingTalkJoinUrl = try? c.decodeIfPresent(String.self, forKey: .dingTalkJoinUrl)
     }
 }
 

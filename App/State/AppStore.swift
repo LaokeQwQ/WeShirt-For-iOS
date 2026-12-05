@@ -53,6 +53,9 @@ public final class AppStore {
     public var access: AccessPermissions?
     public var rawPermissionsJSON: JSONValue?
     public var authError: String?
+    public private(set) var showDingTalkOrganizationGuide = false
+    public private(set) var isCheckingDingTalkMembership = false
+    public private(set) var isLoadingDingTalkInvite = false
 
     public var pendingGuestNotifyEnable: Bool {
         didSet {
@@ -549,6 +552,7 @@ public final class AppStore {
         guard !isLoggingIn else { return }
         isLoggingIn = true
         authError = nil
+        showDingTalkOrganizationGuide = false
         defer { isLoggingIn = false }
 
         do {
@@ -573,14 +577,7 @@ public final class AppStore {
                 state: callback.state
             )
 
-            let tokens = try await apiClient.exchangeNativeLogin(
-                MobileAuthExchangeRequest(
-                    authCode: validated.authCode,
-                    state: validated.state,
-                    codeVerifier: validated.codeVerifier,
-                    installationId: validated.installationId
-                )
-            )
+            let tokens = try await exchangeDingTalkLogin(validated)
             let storedSession = tokens.toStoredSession(now: clock.now())
             try await tokenCoordinator.saveNewLogin(storedSession)
 
@@ -593,13 +590,36 @@ public final class AppStore {
             await refreshAccountAndTasks()
             await refreshPublicRoom(force: true)
         } catch {
-            if let dtError = error as? DingTalkAuthError {
-                self.authError = dtError.localizedDescription
-            } else if let apiError = error as? APIError {
-                self.authError = apiError.formattedDisplayText
-                self.lastErrorEventId = apiError.eventId
-            } else {
-                self.authError = error.localizedDescription
+            await presentDingTalkLoginFailure(error)
+        }
+    }
+
+    private func exchangeDingTalkLogin(_ callback: NativeLoginCallbackValidation) async throws -> MobileAuthTokensResponse {
+        isCheckingDingTalkMembership = true
+        defer { isCheckingDingTalkMembership = false }
+        return try await apiClient.exchangeNativeLogin(
+            MobileAuthExchangeRequest(
+                challengeId: callback.challengeId,
+                authCode: callback.authCode,
+                state: callback.state,
+                codeVerifier: callback.codeVerifier
+            )
+        )
+    }
+
+    private func presentDingTalkLoginFailure(_ error: any Error) async {
+        guard let apiError = error as? APIError else {
+            authError = error.localizedDescription
+            return
+        }
+        authError = apiError.formattedDisplayText
+        lastErrorEventId = apiError.eventId
+        showDingTalkOrganizationGuide = apiError.requiresDingTalkOrganization
+        if showDingTalkOrganizationGuide && site?.dingTalkOrganizationInvite == nil {
+            isLoadingDingTalkInvite = true
+            defer { isLoadingDingTalkInvite = false }
+            if let result = try? await apiClient.fetchSiteConfig() {
+                assignIfChanged(\.site, result)
             }
         }
     }
@@ -622,6 +642,7 @@ public final class AppStore {
         case let .authCallback(authCode, state, error, errorDescription):
             if let error, !error.isEmpty {
                 self.authError = errorDescription ?? "钉钉授权失败（\(error)）"
+                self.showDingTalkOrganizationGuide = false
             } else if let authCode, let state {
                 await completeStandaloneAuthCallback(authCode: authCode, state: state)
             }
@@ -651,20 +672,15 @@ public final class AppStore {
                 authCode: authCode,
                 state: state
             )
-            let tokens = try await apiClient.exchangeNativeLogin(
-                MobileAuthExchangeRequest(
-                    authCode: validated.authCode,
-                    state: validated.state,
-                    codeVerifier: validated.codeVerifier,
-                    installationId: validated.installationId
-                )
-            )
+            let tokens = try await exchangeDingTalkLogin(validated)
             try await tokenCoordinator.saveNewLogin(tokens.toStoredSession(now: clock.now()))
             self.isLoggedIn = true
             self.authReady = true
+            self.authError = nil
+            self.showDingTalkOrganizationGuide = false
             await refreshAccountAndTasks()
         } catch {
-            self.authError = (error as? APIError)?.formattedDisplayText ?? error.localizedDescription
+            await presentDingTalkLoginFailure(error)
         }
     }
 

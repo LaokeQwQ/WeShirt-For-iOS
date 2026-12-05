@@ -135,6 +135,10 @@ public struct APIError: Error, Equatable, LocalizedError, Sendable {
             || code == "mobile_store_unavailable"
     }
 
+    public var requiresDingTalkOrganization: Bool {
+        status == 403 && code == "account_not_in_org"
+    }
+
     public var isRegistrationRetryable: Bool {
         if status == 0 || status == 408 || status == 500 || status == 502 || status == 503 || status == 504 {
             return true

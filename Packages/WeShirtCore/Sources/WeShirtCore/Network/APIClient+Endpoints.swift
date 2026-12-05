@@ -33,39 +33,31 @@ public struct MappingResponse: Codable, Equatable, Sendable {
 }
 
 public struct MobileAuthExchangeRequest: Codable, Equatable, Sendable {
+    public let challengeId: String
     public let authCode: String
     public let state: String
     public let codeVerifier: String
-    public let installationId: String
-    public let platform: String
-    public let bundleId: String
 
     public init(
+        challengeId: String,
         authCode: String,
         state: String,
-        codeVerifier: String,
-        installationId: String,
-        platform: String = "ios",
-        bundleId: String = "com.laoke.weshirt"
+        codeVerifier: String
     ) {
+        self.challengeId = challengeId
         self.authCode = authCode
         self.state = state
         self.codeVerifier = codeVerifier
-        self.installationId = installationId
-        self.platform = platform
-        self.bundleId = bundleId
     }
 }
 
 public struct MobileRefreshRequest: Codable, Equatable, Sendable {
     public let refreshToken: String
     public let installationId: String
-    public let platform: String
 
-    public init(refreshToken: String, installationId: String, platform: String = "ios") {
+    public init(refreshToken: String, installationId: String) {
         self.refreshToken = refreshToken
         self.installationId = installationId
-        self.platform = platform
     }
 }
 
