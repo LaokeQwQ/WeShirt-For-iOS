@@ -331,6 +331,28 @@ public struct SettingsTabView: View {
                         .foregroundStyle(WeShirtStatusColor.fault)
                 }
 
+                if store.showDingTalkOrganizationGuide {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("请用刚才授权的钉钉账号加入组织，加入后回到这里重新登录。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        if let invite = store.site?.dingTalkOrganizationInvite {
+                            Link(destination: invite) {
+                                Label("打开钉钉组织邀请", systemImage: "person.badge.plus")
+                            }
+                            .buttonStyle(.bordered)
+                        } else if store.isLoadingDingTalkInvite {
+                            ProgressView("正在读取组织邀请")
+                                .controlSize(.small)
+                        } else {
+                            Text("请向管理员获取组织邀请。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
                 Button {
                     Task { await store.startDingTalkLogin() }
                 } label: {
@@ -341,7 +363,7 @@ public struct SettingsTabView: View {
                         } else {
                             Image(systemName: "person.badge.key.fill")
                         }
-                        Text(store.isLoggingIn ? "正在拉起钉钉授权……" : "使用钉钉客户端登录")
+                        Text(dingTalkLoginTitle)
                             .font(.subheadline.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity)
@@ -354,6 +376,13 @@ public struct SettingsTabView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var dingTalkLoginTitle: String {
+        if store.isCheckingDingTalkMembership { return "正在核验钉钉账号组织身份……" }
+        if store.isLoggingIn { return "正在登录……" }
+        if store.showDingTalkOrganizationGuide { return "已加入，重新登录" }
+        return "使用钉钉客户端登录"
     }
 
     // MARK: - Section 2: Building

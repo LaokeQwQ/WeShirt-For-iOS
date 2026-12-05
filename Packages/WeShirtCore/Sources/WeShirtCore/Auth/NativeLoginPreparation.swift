@@ -4,7 +4,6 @@ public struct NativeLoginChallengeRequest: Codable, Equatable, Sendable {
     public let installationId: String
     public let state: String
     public let codeChallenge: String
-    public let codeChallengeMethod: String
     public let platform: String
     public let bundleId: String
 
@@ -12,38 +11,44 @@ public struct NativeLoginChallengeRequest: Codable, Equatable, Sendable {
         installationId: String,
         state: String,
         codeChallenge: String,
-        codeChallengeMethod: String = "S256",
         platform: String = "ios",
         bundleId: String = "com.laoke.weshirt"
     ) {
         self.installationId = installationId
         self.state = state
         self.codeChallenge = codeChallenge
-        self.codeChallengeMethod = codeChallengeMethod
         self.platform = platform
         self.bundleId = bundleId
     }
 }
 
 public struct NativeLoginChallengeResponse: Codable, Equatable, Sendable {
-    public let challengeId: String?
+    public struct Provider: Codable, Equatable, Sendable {
+        public let clientId: String
+        public let scope: String
+        public let redirectUri: String
+
+        public init(clientId: String, scope: String = "openid", redirectUri: String) {
+            self.clientId = clientId
+            self.scope = scope
+            self.redirectUri = redirectUri
+        }
+    }
+
+    public let challengeId: String
     public let authorizeUrl: String?
     public let state: String?
     public let expiresAt: Date?
     public let expiresIn: Int?
-    public let provider: String?
-    public let appId: String?
-    public let redirectUri: String?
+    public let provider: Provider
 
     public init(
-        challengeId: String? = nil,
+        challengeId: String,
         authorizeUrl: String? = nil,
         state: String? = nil,
         expiresAt: Date? = nil,
         expiresIn: Int? = nil,
-        provider: String? = nil,
-        appId: String? = nil,
-        redirectUri: String? = nil
+        provider: Provider
     ) {
         self.challengeId = challengeId
         self.authorizeUrl = authorizeUrl
@@ -51,16 +56,14 @@ public struct NativeLoginChallengeResponse: Codable, Equatable, Sendable {
         self.expiresAt = expiresAt
         self.expiresIn = expiresIn
         self.provider = provider
-        self.appId = appId
-        self.redirectUri = redirectUri
     }
 }
 
 public struct PreparedNativeLogin: Equatable, Sendable {
+    public let challengeId: String
     public let state: String
     public let codeVerifier: String
     public let codeChallenge: String
-    public let installationId: String
     public let createdAt: Date
     public let expiresAt: Date
     public let authorizeUrl: URL?
@@ -68,20 +71,20 @@ public struct PreparedNativeLogin: Equatable, Sendable {
     public let redirectUri: String?
 
     public init(
+        challengeId: String,
         state: String,
         codeVerifier: String,
         codeChallenge: String,
-        installationId: String,
         createdAt: Date,
         expiresAt: Date,
         authorizeUrl: URL?,
         appId: String?,
         redirectUri: String?
     ) {
+        self.challengeId = challengeId
         self.state = state
         self.codeVerifier = codeVerifier
         self.codeChallenge = codeChallenge
-        self.installationId = installationId
         self.createdAt = createdAt
         self.expiresAt = expiresAt
         self.authorizeUrl = authorizeUrl
@@ -91,16 +94,15 @@ public struct PreparedNativeLogin: Equatable, Sendable {
 }
 
 public struct NativeLoginCallbackValidation: Equatable, Sendable {
+    public let challengeId: String
     public let authCode: String
     public let state: String
     public let codeVerifier: String
-    public let installationId: String
-
-    public init(authCode: String, state: String, codeVerifier: String, installationId: String) {
+    public init(challengeId: String, authCode: String, state: String, codeVerifier: String) {
+        self.challengeId = challengeId
         self.authCode = authCode
         self.state = state
         self.codeVerifier = codeVerifier
-        self.installationId = installationId
     }
 }
 
@@ -214,10 +216,10 @@ public actor NativeLoginPreparation {
         // Consume single-use challenge so it can never be replayed.
         prepared = nil
         return NativeLoginCallbackValidation(
+            challengeId: active.challengeId,
             authCode: code,
             state: active.state,
-            codeVerifier: active.codeVerifier,
-            installationId: active.installationId
+            codeVerifier: active.codeVerifier
         )
     }
 
@@ -257,19 +259,23 @@ public actor NativeLoginPreparation {
         }
         let effectiveExpiry = min(serverExpiry, hardCapExpiry)
 
-        let effectiveState = (response.state?.isEmpty == false) ? response.state! : state
+        guard response.challengeId.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
+              let echoedState = response.state, PKCEGenerator.constantTimeEqual(state, echoedState),
+              !response.provider.clientId.isEmpty else {
+            throw APIError.local(code: "invalid_login_challenge", message: "登录校验信息无效，请重试", status: 502)
+        }
         let authURL = response.authorizeUrl.flatMap(URL.init(string:))
 
         return PreparedNativeLogin(
-            state: effectiveState,
+            challengeId: response.challengeId,
+            state: state,
             codeVerifier: verifier,
             codeChallenge: challenge,
-            installationId: installationId,
             createdAt: now,
             expiresAt: effectiveExpiry,
             authorizeUrl: authURL,
-            appId: response.appId,
-            redirectUri: response.redirectUri
+            appId: response.provider.clientId,
+            redirectUri: response.provider.redirectUri
         )
     }
 

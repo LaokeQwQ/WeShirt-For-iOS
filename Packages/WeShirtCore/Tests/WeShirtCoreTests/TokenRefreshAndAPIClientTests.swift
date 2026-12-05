@@ -390,8 +390,11 @@ final class TokenRefreshAndAPIClientTests: XCTestCase {
                 throw APIError.local(code: "mobile_busy", message: "busy", status: 503)
             }
             return NativeLoginChallengeResponse(
+                challengeId: String(repeating: "A", count: 43),
                 authorizeUrl: "https://login.dingtalk.com/oauth2/auth",
-                expiresIn: 300
+                state: req.state,
+                expiresIn: 300,
+                provider: .init(clientId: "fixture-client", redirectUri: "https://example.com/auth/ios-callback")
             )
         }
 
@@ -413,6 +416,7 @@ final class TokenRefreshAndAPIClientTests: XCTestCase {
         // Correct state consumes single-use challenge.
         let validated = try await prep.consumeAndValidateCallback(authCode: "validCode123", state: prepared.state)
         XCTAssertEqual(validated.authCode, "validCode123")
+        XCTAssertEqual(validated.challengeId, prepared.challengeId)
         XCTAssertEqual(validated.codeVerifier, prepared.codeVerifier)
 
         // Replay of consumed challenge MUST fail.
