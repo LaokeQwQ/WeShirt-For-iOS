@@ -96,13 +96,14 @@ static inline float4 evaluateRoomPBR(
     float3 diffuse = kD * albedo / M_PI_F;
 
     float shadow = samplePCFShadow(in.shadowPosition, shadowMap, shadowSampler, frame.shadowBias);
-    float3 direct = (diffuse + specular) * frame.lightColor * NdotL * mix(0.28, 1.0, shadow);
+    // Soft realistic indoor shadows matching Android v0.1.12 architectural room daylight.
+    float3 direct = (diffuse + specular) * frame.lightColor * NdotL * mix(0.56, 1.0, shadow);
 
-    // 1-band cool-white SH irradiance matching Filament IndirectLight((0.8, 0.9, 1.0))
+    // 1-band warm-neutral SH irradiance matching bright tiled laundry room ambient bounce.
     float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-    float3 shTint = mix(float3(0.55, 0.62, 0.72), float3(0.88, 0.94, 1.0), hemi);
+    float3 shTint = mix(float3(0.76, 0.78, 0.82), float3(0.96, 0.97, 0.99), hemi);
     float3 indirectDiffuse = (1.0 - metallic * 0.75) * albedo * shTint * frame.ambientStrength;
-    float3 indirectSpec = F0 * shTint * (1.0 - r * 0.65) * (frame.ambientStrength * 0.45);
+    float3 indirectSpec = F0 * shTint * (1.0 - r * 0.65) * (frame.ambientStrength * 0.42);
 
     float3 color = (direct + indirectDiffuse + indirectSpec) * frame.exposure;
     color = acesToneMap(color);

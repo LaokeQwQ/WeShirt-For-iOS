@@ -74,6 +74,19 @@ public struct SiteConfig: Codable, Equatable, Sendable {
     public var enabledBuildings: [BuildingOption] {
         buildings.filter(\.enabled)
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case name, iconUrl, schoolLabel, buildings, publicBoardReadUrl
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "WeShirt"
+        iconUrl = try c.decodeIfPresent(String.self, forKey: .iconUrl)
+        schoolLabel = try c.decodeIfPresent(String.self, forKey: .schoolLabel)
+        buildings = try c.decodeIfPresent([BuildingOption].self, forKey: .buildings) ?? []
+        publicBoardReadUrl = try c.decodeIfPresent(String.self, forKey: .publicBoardReadUrl)
+    }
 }
 
 // MARK: - Machine & Board Snapshot
@@ -140,6 +153,20 @@ public struct MachineCalibration: Codable, Equatable, Hashable, Sendable {
         self.effectiveOffsetMinutes = effectiveOffsetMinutes
         self.sampleCount = sampleCount
         self.lastCalibratedAt = lastCalibratedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case offsetMinutes, autoEnabled, learnedOffsetMinutes, effectiveOffsetMinutes, sampleCount, lastCalibratedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        offsetMinutes = try c.decodeIfPresent(Int.self, forKey: .offsetMinutes) ?? 0
+        autoEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoEnabled) ?? false
+        learnedOffsetMinutes = try c.decodeIfPresent(Int.self, forKey: .learnedOffsetMinutes) ?? 0
+        effectiveOffsetMinutes = try c.decodeIfPresent(Int.self, forKey: .effectiveOffsetMinutes) ?? 0
+        sampleCount = try c.decodeIfPresent(Int.self, forKey: .sampleCount) ?? 0
+        lastCalibratedAt = c.decodeFlexibleDateIfPresent(forKey: .lastCalibratedAt)
     }
 }
 
@@ -374,25 +401,25 @@ public struct MachineSnapshot: Codable, Equatable, Hashable, Identifiable, Senda
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        id = c.decodeFlexibleStringIfPresent(forKey: .id) ?? ""
         let rawName = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         let rawDisplay = try c.decodeIfPresent(String.self, forKey: .displayName)
         displayName = (rawDisplay?.isEmpty == false ? rawDisplay! : rawName)
         let rawOrig = try c.decodeIfPresent(String.self, forKey: .originalName)
         originalName = (rawOrig?.isEmpty == false ? rawOrig! : rawName)
         remarkName = try c.decodeIfPresent(String.self, forKey: .remarkName) ?? ""
-        slot = try c.decodeIfPresent(String.self, forKey: .slot) ?? ""
+        slot = c.decodeFlexibleStringIfPresent(forKey: .slot) ?? ""
         kind = try c.decodeIfPresent(MachineKind.self, forKey: .kind) ?? .washer
         dormBuilding = try c.decodeIfPresent(String.self, forKey: .dormBuilding) ?? ""
-        floorCode = try c.decodeIfPresent(String.self, forKey: .floorCode) ?? ""
+        floorCode = c.decodeFlexibleStringIfPresent(forKey: .floorCode) ?? ""
         floorName = try c.decodeIfPresent(String.self, forKey: .floorName) ?? ""
         state = try c.decodeIfPresent(MachineState.self, forKey: .state) ?? .unknown
         upstreamState = try c.decodeIfPresent(MachineState.self, forKey: .upstreamState) ?? state
-        finishAt = try c.decodeIfPresent(Date.self, forKey: .finishAt)
-        platformFinishAt = try c.decodeIfPresent(Date.self, forKey: .platformFinishAt)
+        finishAt = c.decodeFlexibleDateIfPresent(forKey: .finishAt)
+        platformFinishAt = c.decodeFlexibleDateIfPresent(forKey: .platformFinishAt)
         leftMin = try c.decodeIfPresent(Int.self, forKey: .leftMin)
         timeSource = try c.decodeIfPresent(TimingSource.self, forKey: .timeSource) ?? .none
-        timeObservedAt = try c.decodeIfPresent(Date.self, forKey: .timeObservedAt)
+        timeObservedAt = c.decodeFlexibleDateIfPresent(forKey: .timeObservedAt)
         timeOffsetMinutes = try c.decodeIfPresent(Int.self, forKey: .timeOffsetMinutes) ?? 0
         let decodedHealth = try c.decodeIfPresent(MachineHealth.self, forKey: .health) ?? MachineHealth()
         health = decodedHealth
@@ -533,10 +560,21 @@ public struct BoardFloor: Codable, Equatable, Sendable {
     public let name: String
     public let machines: [MachineSnapshot]
 
-    public init(code: String, name: String, machines: [MachineSnapshot]) {
+    public init(code: String, name: String = "", machines: [MachineSnapshot]) {
         self.code = code
         self.name = name
         self.machines = machines
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case code, name, machines
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        code = c.decodeFlexibleStringIfPresent(forKey: .code) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        machines = try c.decodeIfPresent([MachineSnapshot].self, forKey: .machines) ?? []
     }
 }
 
@@ -570,8 +608,8 @@ public struct BoardFreshness: Codable, Equatable, Sendable {
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        serverNow = try c.decodeIfPresent(Date.self, forKey: .serverNow)
-        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+        serverNow = c.decodeFlexibleDateIfPresent(forKey: .serverNow)
+        updatedAt = c.decodeFlexibleDateIfPresent(forKey: .updatedAt)
         ageSeconds = try c.decodeIfPresent(Double.self, forKey: .ageSeconds)
         stale = try c.decodeIfPresent(Bool.self, forKey: .stale) ?? false
         syncFailed = try c.decodeIfPresent(Bool.self, forKey: .syncFailed) ?? false
@@ -664,6 +702,19 @@ public struct MachinesAPIResponse: Codable, Sendable {
         public let dormBuilding: String?
         public let updatedAt: Date?
         public let floors: [BoardFloor]?
+
+        private enum CodingKeys: String, CodingKey {
+            case buildingId, buildingName, dormBuilding, updatedAt, floors
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            buildingId = c.decodeFlexibleStringIfPresent(forKey: .buildingId)
+            buildingName = try c.decodeIfPresent(String.self, forKey: .buildingName)
+            dormBuilding = try c.decodeIfPresent(String.self, forKey: .dormBuilding)
+            updatedAt = c.decodeFlexibleDateIfPresent(forKey: .updatedAt)
+            floors = try c.decodeIfPresent([BoardFloor].self, forKey: .floors)
+        }
     }
 
     public let board: BoardPayload?
@@ -919,6 +970,19 @@ public struct TasksResponse: Codable, Equatable, Sendable {
     public let activeTasks: [LaundryTask]?
     public let history: [LaundryTask]?
     public let retention: TaskRetentionPolicy?
+
+    private enum CodingKeys: String, CodingKey {
+        case serverNow, tasks, activeTasks, history, retention
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        serverNow = c.decodeFlexibleDateIfPresent(forKey: .serverNow)
+        tasks = try c.decodeIfPresent([LaundryTask].self, forKey: .tasks) ?? []
+        activeTasks = try c.decodeIfPresent([LaundryTask].self, forKey: .activeTasks)
+        history = try c.decodeIfPresent([LaundryTask].self, forKey: .history)
+        retention = try c.decodeIfPresent(TaskRetentionPolicy.self, forKey: .retention)
+    }
 }
 
 public struct TakeTaskResponse: Codable, Equatable, Sendable {
@@ -1590,20 +1654,61 @@ public struct MobileAuthConfig: Codable, Equatable, Sendable {
     public let reason: String?
     public let accessTokenTtlSeconds: Int
     public let refreshTokenTtlSeconds: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, provider, authCodeType, reason, accessTokenTtlSeconds, refreshTokenTtlSeconds
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? "dingtalk"
+        authCodeType = try c.decodeIfPresent(String.self, forKey: .authCodeType)
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        accessTokenTtlSeconds = try c.decodeIfPresent(Int.self, forKey: .accessTokenTtlSeconds) ?? 900
+        refreshTokenTtlSeconds = try c.decodeIfPresent(Int.self, forKey: .refreshTokenTtlSeconds) ?? 2_592_000
+    }
 }
 
 public struct MobilePushConfig: Codable, Equatable, Sendable {
     public let registrationEnabled: Bool
     public let providers: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case registrationEnabled, providers
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        registrationEnabled = try c.decodeIfPresent(Bool.self, forKey: .registrationEnabled) ?? false
+        providers = try c.decodeIfPresent([String].self, forKey: .providers) ?? []
+    }
 }
 
 public struct MobileRealtimeConfig: Codable, Equatable, Sendable {
     public let transport: String
     public let minRefreshIntervalSeconds: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case transport, minRefreshIntervalSeconds
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        transport = try c.decodeIfPresent(String.self, forKey: .transport) ?? "http"
+        minRefreshIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .minRefreshIntervalSeconds) ?? 30
+    }
 }
 
 public struct MobileWidgetConfig: Codable, Equatable, Sendable {
     public let enabled: Bool
+
+    private enum CodingKeys: String, CodingKey { case enabled }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+    }
 }
 
 public struct MobileIOSPlatformConfig: Codable, Equatable, Sendable {
@@ -1611,6 +1716,18 @@ public struct MobileIOSPlatformConfig: Codable, Equatable, Sendable {
     public let authEnabled: Bool
     public let pushProviders: [String]
     public let liveActivityEnabled: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case bundleId, authEnabled, pushProviders, liveActivityEnabled
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bundleId = try c.decodeIfPresent(String.self, forKey: .bundleId) ?? "com.laoke.weshirt"
+        authEnabled = try c.decodeIfPresent(Bool.self, forKey: .authEnabled) ?? false
+        pushProviders = try c.decodeIfPresent([String].self, forKey: .pushProviders) ?? []
+        liveActivityEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveActivityEnabled) ?? false
+    }
 }
 
 public struct MobileConfig: Codable, Equatable, Sendable {

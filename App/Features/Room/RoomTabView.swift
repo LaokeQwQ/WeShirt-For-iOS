@@ -19,6 +19,7 @@ struct RoomTabView: View {
     @State private var boardFilterKind: BoardKindFilter = .all
     @State private var onlyFavorites2D = false
     @State private var selectedFloorCode: String?
+    @State private var memoCache = RoomMemoCache()
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
@@ -75,7 +76,7 @@ struct RoomTabView: View {
                     guard let scene else {
                         return WebRoomProjection(machines: [], hasBoundMachines: false)
                     }
-                    return RoomSceneController.project(
+                    return memoCache.projection(
                         scene: scene,
                         machines: machines,
                         queues: store.queues,
@@ -306,48 +307,66 @@ struct RoomTabView: View {
             ? projection.machines.filter { favoriteSet.contains($0.id) }
             : projection.machines
 
-        VStack(alignment: .leading, spacing: compact ? 8 : 12) {
+        VStack(alignment: .leading, spacing: compact ? 8 : 10) {
             if !isPreview {
-                HStack(spacing: 10) {
+                let idleCount = filteredBoardMachines.count { $0.state == .idle && !$0.suspectedUncollected }
+                HStack(spacing: 8) {
                     Button {
                         onlyFavorites3D.toggle()
                     } label: {
-                        Label("常用机器", systemImage: onlyFavorites3D ? "star.fill" : "star")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                        Label("常用", systemImage: onlyFavorites3D ? "star.fill" : "star")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .frame(height: 34)
                             .background(
                                 onlyFavorites3D ? theme.accentSoftSurface : WeShirtTheme.cardBackground(for: colorScheme),
-                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                in: Capsule()
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(onlyFavorites3D ? theme.accent : WeShirtTheme.cardBorder(for: colorScheme), lineWidth: 1)
+                                Capsule()
+                                    .strokeBorder(onlyFavorites3D ? theme.accent : WeShirtTheme.cardBorder(for: colorScheme), lineWidth: 0.75)
                             )
                             .foregroundStyle(onlyFavorites3D ? theme.accent : .primary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("常用机器")
                     .accessibilityIdentifier("room-favorites-button")
 
                     Button {
                         activeFacility = .boiler
                     } label: {
-                        Label("设施信息", systemImage: "info.circle")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                        Label("设施", systemImage: "info.circle")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .frame(height: 34)
                             .background(
                                 WeShirtTheme.cardBackground(for: colorScheme),
-                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                in: Capsule()
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(WeShirtTheme.cardBorder(for: colorScheme), lineWidth: 1)
+                                Capsule()
+                                    .strokeBorder(WeShirtTheme.cardBorder(for: colorScheme), lineWidth: 0.75)
                             )
                             .foregroundStyle(.primary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("设施信息")
                     .accessibilityIdentifier("room-facilities-button")
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(idleCount > 0 ? WeShirtStatusColor.idle : WeShirtStatusColor.running)
+                            .frame(width: 6, height: 6)
+                        Text("\(filteredBoardMachines.count) 台 · \(idleCount) 空闲")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(height: 34)
+                    .background(WeShirtTheme.cardBackground(for: colorScheme), in: Capsule())
+                    .overlay(Capsule().strokeBorder(WeShirtTheme.cardBorder(for: colorScheme), lineWidth: 0.75))
                 }
                 .padding(.horizontal, 16)
             }
@@ -374,7 +393,7 @@ struct RoomTabView: View {
                                 Label("返回房间全景", systemImage: "arrow.counterclockwise")
                                     .labelStyle(.iconOnly)
                                     .font(.subheadline.weight(.semibold))
-                                    .frame(width: 40, height: 40)
+                                    .frame(width: 38, height: 38)
                                     .foregroundStyle(.primary)
                                     .weShirtGlassCapsule(interactive: true)
                             }
@@ -404,8 +423,8 @@ struct RoomTabView: View {
                                     legendItem("故障", color: WeShirtStatusColor.fault)
                                 }
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
                             .weShirtGlassCapsule()
                         }
                         Spacer()
@@ -442,64 +461,28 @@ struct RoomTabView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: viewportHeight)
-            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .strokeBorder(WeShirtTheme.cardBorder(for: colorScheme), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(WeShirtTheme.cardBorder(for: colorScheme), lineWidth: 0.75)
             )
             .padding(.horizontal, 12)
             .weShirtMotionAnimation(.easeInOut(duration: 0.22), value: controller.toastMessage)
             .accessibilityIdentifier("native-room-scene")
 
-            // Guiyuan grouped physical quick-slot strip: D1, 1, 2, 3, 4, D2, 7, 6, 5
+            // Slim single-row floating capsule dock in grouped physical order: D1, 1, 2, 3, 4, D2, 7, 6, 5
             if !isPreview {
-                VStack(alignment: .leading, spacing: 6) {
-                    if !compact {
-                        Text("机位快捷选择")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 16)
-                    }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(shortcutMachines, id: \.id) { roomMachine in
-                                quickSlotButton(roomMachine, allMachines: allMachines)
-                            }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(shortcutMachines, id: \.id) { roomMachine in
+                            quickSlotButton(roomMachine, allMachines: allMachines)
                         }
-                        .padding(.horizontal, 16)
                     }
-                    .accessibilityIdentifier("room-machine-shortcuts")
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 2)
                 }
-            }
-
-            if !compact {
-                Text(isPreview ? "拖动环视 · 双指缩放" : "拖动环视 · 双指缩放 · 点按机器查看")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 20)
-            }
-
-            if !isPreview && !compact {
-                if onlyFavorites3D && filteredBoardMachines.isEmpty {
-                    Text("在机器详情中收藏后，可在这里快速选择。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 20)
-                } else {
-                    let idleCount = filteredBoardMachines.count { $0.state == .idle && !$0.suspectedUncollected }
-                    let occupiedCount = filteredBoardMachines.count { $0.state == .occupied }
-                    HStack(spacing: 14) {
-                        Text("\(filteredBoardMachines.count) 台机器")
-                            .font(.subheadline.weight(.semibold))
-                        Text("\(idleCount) 台空闲")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(theme.accent)
-                        Text("\(occupiedCount) 台使用中")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 20)
-                }
+                .frame(height: 38)
+                .accessibilityIdentifier("room-machine-shortcuts")
             }
         }
     }
@@ -508,7 +491,7 @@ struct RoomTabView: View {
         HStack(spacing: 4) {
             Circle()
                 .fill(color)
-                .frame(width: 7, height: 7)
+                .frame(width: 6, height: 6)
             Text(label)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.primary)
@@ -529,23 +512,23 @@ struct RoomTabView: View {
             sheetDetent = .medium
             selectedMachine = matched
         } label: {
-            VStack(spacing: 3) {
-                Text(roomMachine.slot)
-                    .font(.headline.monospacedDigit())
-                    .lineLimit(1)
+            HStack(spacing: 5) {
                 Circle()
                     .fill(selected ? Color.white : statusColor)
                     .frame(width: 6, height: 6)
+                Text(roomMachine.slot)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .lineLimit(1)
             }
-            .frame(minWidth: 56, minHeight: 50)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
             .background(
-                selected ? theme.accent : statusColor.opacity(0.14),
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                selected ? theme.accent : WeShirtTheme.cardBackground(for: colorScheme),
+                in: Capsule()
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(selected ? theme.accent : statusColor.opacity(0.35), lineWidth: selected ? 2 : 1)
+                Capsule()
+                    .strokeBorder(selected ? theme.accent : WeShirtTheme.cardBorder(for: colorScheme), lineWidth: 0.75)
             )
             .foregroundStyle(selected ? .white : .primary)
         }
@@ -569,10 +552,10 @@ struct RoomTabView: View {
 
     private func computeViewportHeight(containerHeight: CGFloat, compact: Bool, isPreview: Bool) -> CGFloat {
         if compact {
-            return max(180, containerHeight - 188)
+            return max(180, containerHeight - 156)
         }
-        let chromeReserve: CGFloat = isPreview ? 210 : 340
-        return max(300, min(520, containerHeight - chromeReserve))
+        let chromeReserve: CGFloat = isPreview ? 156 : 216
+        return max(340, min(620, containerHeight - chromeReserve))
     }
 
     // MARK: - 2D Machine Board Section
@@ -584,7 +567,7 @@ struct RoomTabView: View {
         clock: PlatformClock,
         showFallbackBar: Bool
     ) -> some View {
-        let ordered = MachineOrdering.sortByAvailability(machines, now: now)
+        let ordered = memoCache.orderedMachines(machines: machines, now: now)
         let floors = uniqueFloors(from: machines)
         let effectiveFloor = floors.contains(where: { $0.code == selectedFloorCode }) ? selectedFloorCode : nil
         let visible = ordered.filter { machine in
@@ -1139,4 +1122,47 @@ struct RoomTabView: View {
 
 extension RoomFacilityKind: @retroactive Identifiable {
     public var id: String { rawValue }
+}
+
+/// Lightweight main-actor memoization cache avoiding redundant 3D projections & 2D sorts on SwiftUI layout passes.
+@MainActor
+private final class RoomMemoCache {
+    private var lastScene: RoomSceneKind?
+    private var lastMachines: [MachineSnapshot] = []
+    private var lastQueues: [QueueEntry] = []
+    private var lastProjectionBucket: Int64 = .min
+    private var cachedProjection = WebRoomProjection(machines: [], hasBoundMachines: false)
+
+    private var lastOrderedMachinesInput: [MachineSnapshot] = []
+    private var lastOrderedBucket: Int64 = .min
+    private var cachedOrderedMachines: [MachineSnapshot] = []
+
+    func projection(
+        scene: RoomSceneKind,
+        machines: [MachineSnapshot],
+        queues: [QueueEntry],
+        now: Date
+    ) -> WebRoomProjection {
+        let bucket = Int64(now.timeIntervalSince1970 / 15.0)
+        if lastScene == scene && lastProjectionBucket == bucket && lastMachines == machines && lastQueues == queues {
+            return cachedProjection
+        }
+        lastScene = scene
+        lastProjectionBucket = bucket
+        lastMachines = machines
+        lastQueues = queues
+        cachedProjection = RoomSceneController.project(scene: scene, machines: machines, queues: queues, now: now)
+        return cachedProjection
+    }
+
+    func orderedMachines(machines: [MachineSnapshot], now: Date) -> [MachineSnapshot] {
+        let bucket = Int64(now.timeIntervalSince1970 / 15.0)
+        if lastOrderedBucket == bucket && lastOrderedMachinesInput == machines {
+            return cachedOrderedMachines
+        }
+        lastOrderedBucket = bucket
+        lastOrderedMachinesInput = machines
+        cachedOrderedMachines = MachineOrdering.sortByAvailability(machines, now: now)
+        return cachedOrderedMachines
+    }
 }

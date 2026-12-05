@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Applies native iOS 26 Liquid Glass when available and accessibility permits,
-/// falling back cleanly to system Material with a subtle hairline stroke on iOS 18.
+/// falling back cleanly to system Material with a hairline specular rim on iOS 18.
 public struct WeShirtGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
     let shape: S
     let interactive: Bool
@@ -17,7 +17,7 @@ public struct WeShirtGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
         if reduceTransparency {
             content
                 .background(WeShirtTheme.cardBackground(for: colorScheme), in: shape)
-                .overlay(shape.strokeBorder(WeShirtTheme.cardBorder(for: colorScheme), lineWidth: 1.0))
+                .overlay(shape.strokeBorder(WeShirtTheme.cardBorder(for: colorScheme), lineWidth: 0.75))
         } else {
             #if compiler(>=6.2)
             if #available(iOS 26, *) {
@@ -38,8 +38,34 @@ public struct WeShirtGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
     @ViewBuilder
     private func fallbackMaterialSurface(_ content: Content) -> some View {
         content
-            .background(.ultraThinMaterial, in: shape)
-            .overlay(shape.strokeBorder(WeShirtTheme.cardBorder(for: colorScheme), lineWidth: 0.75))
+            .background(.regularMaterial, in: shape)
+            .overlay(
+                shape.strokeBorder(
+                    colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.07),
+                    lineWidth: 0.65
+                )
+            )
+            .shadow(color: WeShirtTheme.cardShadow(for: colorScheme), radius: 6, y: 2)
+    }
+}
+
+/// Applies native iOS 26 tab bar minimization on scroll down and clean tab bar chrome on iOS 18+.
+public struct WeShirtTabBarPolishModifier: ViewModifier {
+    public init() {}
+
+    public func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26, *) {
+            content
+                .tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            content
+                .toolbarBackgroundVisibility(.automatic, for: .tabBar)
+        }
+        #else
+        content
+            .toolbarBackgroundVisibility(.automatic, for: .tabBar)
+        #endif
     }
 }
 
@@ -91,6 +117,10 @@ public extension View {
 
     func weShirtGlassRoundedCard(cornerRadius: CGFloat = 18, interactive: Bool = false) -> some View {
         modifier(WeShirtGlassSurfaceModifier(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), interactive: interactive))
+    }
+
+    func weShirtTabBarPolish() -> some View {
+        modifier(WeShirtTabBarPolishModifier())
     }
 
     func weShirtMotionAnimation<V: Equatable>(_ animation: Animation = .easeInOut(duration: 0.22), value: V) -> some View {

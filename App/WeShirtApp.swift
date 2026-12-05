@@ -81,38 +81,30 @@ public struct WeShirtApp: App {
     private var rootContent: some View {
         ZStack(alignment: .top) {
             TabView(selection: $store.selectedTab) {
-                RoomTabView(store: store)
-                    .tabItem {
-                        Label(AppTab.room.title, systemImage: AppTab.room.systemImage)
-                    }
-                    .tag(AppTab.room)
+                Tab(AppTab.room.title, systemImage: AppTab.room.systemImage, value: AppTab.room) {
+                    RoomTabView(store: store)
+                }
 
-                LaundryTabView(store: store)
-                    .tabItem {
-                        Label(AppTab.laundry.title, systemImage: AppTab.laundry.systemImage)
-                    }
-                    .badge(store.hasUnreadQueueNotice ? "!" : nil)
-                    .tag(AppTab.laundry)
+                Tab(AppTab.laundry.title, systemImage: AppTab.laundry.systemImage, value: AppTab.laundry) {
+                    LaundryTabView(store: store)
+                }
+                .badge(store.hasUnreadQueueNotice ? Text("!") : nil)
 
-                AssistantTabView(store: store)
-                    .tabItem {
-                        Label(AppTab.assistant.title, systemImage: AppTab.assistant.systemImage)
-                    }
-                    .tag(AppTab.assistant)
+                Tab(AppTab.assistant.title, systemImage: AppTab.assistant.systemImage, value: AppTab.assistant) {
+                    AssistantTabView(store: store)
+                }
 
-                ChannelsTabView(store: store)
-                    .tabItem {
-                        Label(AppTab.channels.title, systemImage: AppTab.channels.systemImage)
-                    }
-                    .badge(store.hasUnreadChannelMention ? "@" : nil)
-                    .tag(AppTab.channels)
+                Tab(AppTab.channels.title, systemImage: AppTab.channels.systemImage, value: AppTab.channels) {
+                    ChannelsTabView(store: store)
+                }
+                .badge(store.hasUnreadChannelMention ? Text("@") : nil)
 
-                SettingsTabView(store: store)
-                    .tabItem {
-                        Label(AppTab.settings.title, systemImage: AppTab.settings.systemImage)
-                    }
-                    .tag(AppTab.settings)
+                Tab(AppTab.settings.title, systemImage: AppTab.settings.systemImage, value: AppTab.settings) {
+                    SettingsTabView(store: store)
+                }
             }
+            .tint(store.themeStore.theme.accent)
+            .weShirtTabBarPolish()
 
             if let notice = store.deepLinkNotice, !notice.isEmpty {
                 deepLinkToast(notice)

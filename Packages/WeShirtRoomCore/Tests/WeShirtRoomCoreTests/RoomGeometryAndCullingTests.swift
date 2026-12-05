@@ -283,4 +283,22 @@ final class RoomGeometryAndCullingTests: XCTestCase {
             XCTAssertTrue(mesh.indices.allSatisfy { Int($0) < mesh.vertexCount })
         }
     }
+
+    func testFlushArchitecturalFloorTilesAndCenterDrainGrate() {
+        let env = RoomGeometry.environment()
+        let paint = env[.paint]!
+        let metal = env[.metal]!
+
+        // Center aisle outside the drain grate must hit the flush floor slab at y == 0 (no raised grout boxes).
+        let aisleRay = RoomRay(origin: SIMD3<Double>(0.50, 1.0, 1.40), direction: SIMD3<Double>(0, -1, 0))
+        let aisleHit = paint.firstSurface(ray: aisleRay, cullBackFaces: true)
+        XCTAssertNotNil(aisleHit)
+        XCTAssertEqual(Double(aisleHit ?? -1), 1.0, accuracy: 0.001)
+
+        // Center floor drain grate sits flush at (0, ~0.0024, 0.50).
+        let drainRay = RoomRay(origin: SIMD3<Double>(0.02, 1.0, 0.50), direction: SIMD3<Double>(0, -1, 0))
+        let drainHit = metal.firstSurface(ray: drainRay, cullBackFaces: true)
+        XCTAssertNotNil(drainHit)
+        XCTAssertEqual(Double(drainHit ?? -1), 0.9976, accuracy: 0.002)
+    }
 }

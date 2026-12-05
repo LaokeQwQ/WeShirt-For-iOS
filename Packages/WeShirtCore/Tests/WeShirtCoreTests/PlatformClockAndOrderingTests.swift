@@ -138,4 +138,137 @@ final class PlatformClockAndOrderingTests: XCTestCase {
 
         XCTAssertThrowsError(try decoded.toBoardSnapshot(expectedBuilding: "wrong_building"))
     }
+
+    func testLiveProductionJSONShapesDecodeWithoutError() throws {
+        let decoder = WeShirtDateCoding.makeDecoder()
+
+        // 1. Live /api/site (buildings omit `enabled`)
+        let siteJSON = """
+        {
+          "name": "WeShirt",
+          "iconUrl": "/icon.png",
+          "schoolLabel": "Campus",
+          "buildings": [
+            { "code": "guiyuan", "name": "桂园" },
+            { "code": "liuyuan", "name": "柳园" }
+          ]
+        }
+        """
+        let site = try decoder.decode(SiteConfig.self, from: Data(siteJSON.utf8))
+        XCTAssertEqual(site.enabledBuildings.count, 2)
+
+        // 2. Live /api/machines?dorm=guiyuan (floors omit `name`, timestamps have fractional seconds, calibration.lastCalibratedAt is null)
+        let machinesJSON = """
+        {
+          "board": {
+            "idle": 6,
+            "total": 9,
+            "faulty": 0,
+            "unknown": 0,
+            "occupied": 3,
+            "updatedAt": "2026-12-05T10:21:10.537Z",
+            "buildingId": "b1",
+            "buildingName": "桂园",
+            "dormBuilding": "guiyuan",
+            "slotMapping": { "1": "m1", "D1": "d1" },
+            "floors": [
+              {
+                "code": "1",
+                "machines": [
+                  {
+                    "id": "m1",
+                    "kind": "washer",
+                    "name": "1 号洗衣机",
+                    "displayName": "1 号洗衣机",
+                    "originalName": "1 号洗衣机",
+                    "remarkName": "",
+                    "slot": "1",
+                    "state": "occupied",
+                    "upstreamState": "occupied",
+                    "leftMin": 18,
+                    "finishAt": "2026-12-05T10:39:10.537Z",
+                    "platformFinishAt": "2026-12-05T10:39:10.537Z",
+                    "timeObservedAt": "2026-12-05T10:21:10.537Z",
+                    "platformCompletionAt": "2026-12-05T10:00:00.000Z",
+                    "platformCompletionConfirmed": false,
+                    "timeSource": "upstream",
+                    "timeOffsetMinutes": 0,
+                    "timeStale": false,
+                    "suspectedUncollected": false,
+                    "floorCode": "1",
+                    "floorName": "1 楼",
+                    "dormBuilding": "guiyuan",
+                    "rawState": 2,
+                    "categoryCode": "W",
+                    "originalFloorCode": "1",
+                    "health": {
+                      "confirmedFault": false,
+                      "suspectedFault": false,
+                      "recovering": false,
+                      "stale": false,
+                      "label": ""
+                    },
+                    "calibration": {
+                      "offsetMinutes": 0,
+                      "autoEnabled": false,
+                      "learnedOffsetMinutes": 0,
+                      "effectiveOffsetMinutes": 0,
+                      "sampleCount": 0,
+                      "lastCalibratedAt": null
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "mapping": { "1": "m1" },
+          "freshness": {
+            "serverNow": "2026-12-05T10:21:40.796Z",
+            "updatedAt": "2026-12-05T10:21:10.537Z",
+            "ageSeconds": 33,
+            "stale": false,
+            "syncFailed": false
+          }
+        }
+        """
+        let machinesResp = try decoder.decode(MachinesAPIResponse.self, from: Data(machinesJSON.utf8))
+        let snapshot = try machinesResp.toBoardSnapshot(expectedBuilding: "guiyuan", receivedUptime: 1000)
+        XCTAssertEqual(snapshot.machines.count, 1)
+        XCTAssertEqual(snapshot.machines[0].slot, "1")
+        XCTAssertEqual(snapshot.machines[0].floorCode, "1")
+        XCTAssertEqual(snapshot.machines[0].floorName, "1 楼")
+        XCTAssertNotNil(snapshot.machines[0].finishAt)
+        XCTAssertEqual(snapshot.freshness.ageSeconds, 33)
+
+        // 3. Live /api/occupancy, /api/announcements, /api/queue, /api/mobile/config
+        let occ = try decoder.decode(OccupancyResponse.self, from: Data(#"{"occupancy":{}}"#.utf8))
+        XCTAssertTrue(occ.occupancy.isEmpty)
+
+        let ann = try decoder.decode(AnnouncementsResponse.self, from: Data(#"{"announcements":[]}"#.utf8))
+        XCTAssertTrue(ann.announcements.isEmpty)
+
+        let queue = try decoder.decode(QueueResponse.self, from: Data(#"{"queue":[],"updatedAt":"2026-12-05T10:21:46.659Z"}"#.utf8))
+        XCTAssertTrue(queue.queue.isEmpty)
+
+        let mobileConfigJSON = """
+        {
+          "protocolVersion": 1,
+          "packageName": "com.laoke.weshirt",
+          "auth": {
+            "enabled": true,
+            "provider": "dingtalk",
+            "authCodeType": "oauth2",
+            "reason": null,
+            "accessTokenTtlSeconds": 900,
+            "refreshTokenTtlSeconds": 2592000
+          },
+          "push": { "registrationEnabled": true, "providers": ["apns"] },
+          "realtime": { "transport": "http", "minRefreshIntervalSeconds": 30 },
+          "widget": { "enabled": true }
+        }
+        """
+        let mobileConfig = try decoder.decode(MobileConfig.self, from: Data(mobileConfigJSON.utf8))
+        XCTAssertEqual(mobileConfig.protocolVersion, 1)
+        XCTAssertNil(mobileConfig.platforms)
+    }
 }

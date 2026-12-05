@@ -55,11 +55,17 @@ public final class AppStore {
     public var authError: String?
 
     public var pendingGuestNotifyEnable: Bool {
-        didSet { defaults.set(pendingGuestNotifyEnable, forKey: Self.pendingGuestNotifyKey) }
+        didSet {
+            guard pendingGuestNotifyEnable != oldValue else { return }
+            defaults.set(pendingGuestNotifyEnable, forKey: Self.pendingGuestNotifyKey)
+        }
     }
 
     public var anonymousTelemetryEnabled: Bool {
-        didSet { defaults.set(anonymousTelemetryEnabled, forKey: Self.telemetryEnabledKey) }
+        didSet {
+            guard anonymousTelemetryEnabled != oldValue else { return }
+            defaults.set(anonymousTelemetryEnabled, forKey: Self.telemetryEnabledKey)
+        }
     }
 
     public var announcementsEnabled: Bool = true
@@ -70,6 +76,7 @@ public final class AppStore {
     public var site: SiteConfig?
     public var selectedDorm: String? {
         didSet {
+            guard selectedDorm != oldValue else { return }
             if let selectedDorm, !selectedDorm.isEmpty {
                 defaults.set(selectedDorm, forKey: Self.selectedDormKey)
             }
@@ -82,11 +89,17 @@ public final class AppStore {
     public var lastErrorEventId: String?
 
     public var roomViewMode: RoomViewMode {
-        didSet { defaults.set(roomViewMode.rawValue, forKey: Self.roomViewModeKey) }
+        didSet {
+            guard roomViewMode != oldValue else { return }
+            defaults.set(roomViewMode.rawValue, forKey: Self.roomViewModeKey)
+        }
     }
 
     public var listLayoutMode: MachineListLayoutMode {
-        didSet { defaults.set(listLayoutMode.rawValue, forKey: Self.listLayoutModeKey) }
+        didSet {
+            guard listLayoutMode != oldValue else { return }
+            defaults.set(listLayoutMode.rawValue, forKey: Self.listLayoutModeKey)
+        }
     }
 
     public var tasks: [LaundryTask] = []
@@ -100,7 +113,10 @@ public final class AppStore {
     public var updateCheckResult: IOSUpdateManifest?
 
     public var ignoredUpdateBuild: String? {
-        didSet { defaults.set(ignoredUpdateBuild, forKey: Self.ignoredUpdateBuildKey) }
+        didSet {
+            guard ignoredUpdateBuild != oldValue else { return }
+            defaults.set(ignoredUpdateBuild, forKey: Self.ignoredUpdateBuildKey)
+        }
     }
 
     public var isRefreshing: Bool = false
@@ -113,6 +129,15 @@ public final class AppStore {
     @ObservationIgnored private var lastAccountRefreshAt: Date?
     @ObservationIgnored private var didBootstrap = false
     @ObservationIgnored private var dismissedOverdueTaskIds = Set<String>()
+    @ObservationIgnored private var lastPublishedWidgetFingerprint: WidgetSnapshotFingerprint?
+    @ObservationIgnored private var themeWidgetSyncTask: Task<Void, Never>?
+
+    private struct WidgetSnapshotFingerprint: Equatable {
+        let isLoggedIn: Bool
+        let dormBuildingName: String
+        let theme: WidgetThemePreference
+        let tasks: [WidgetRedactedTask]
+    }
 
     // MARK: - Computed Helpers
 
@@ -223,7 +248,10 @@ public final class AppStore {
     private func wireCallbacks() {
         themeStore.onThemeChanged = { [weak self] in
             guard let self else { return }
-            Task { @MainActor in
+            self.themeWidgetSyncTask?.cancel()
+            self.themeWidgetSyncTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled, let self else { return }
                 await self.syncWidgetsAndLiveActivities()
             }
         }
@@ -297,8 +325,8 @@ public final class AppStore {
 
         _ = await (configTask, roomTask, accountTask, updateTask)
 
-        authReady = true
-        sessionRestoring = false
+        assignIfChanged(\.authReady, true)
+        assignIfChanged(\.sessionRestoring, false)
 
         if !isLoggedIn {
             Task { [loginPreparation] in
@@ -328,8 +356,8 @@ public final class AppStore {
     // MARK: - Refresh Pipelines
 
     public func refreshAll(force: Bool = false) async {
-        isRefreshing = true
-        defer { isRefreshing = false }
+        assignIfChanged(\.isRefreshing, true)
+        defer { assignIfChanged(\.isRefreshing, false) }
 
         async let roomTask: Void = refreshPublicRoom(force: force)
         async let accountTask: Void = refreshAccountAndTasks()
@@ -344,9 +372,10 @@ public final class AppStore {
         do {
             if site == nil || force {
                 let loadedSite = try await apiClient.fetchSiteConfig()
-                self.site = loadedSite
+                assignIfChanged(\.site, loadedSite)
                 if selectedDorm == nil || !(loadedSite.buildings.contains(where: { $0.code == selectedDorm })) {
-                    self.selectedDorm = loadedSite.enabledBuildings.first?.code ?? loadedSite.buildings.first?.code ?? "guiyuan"
+                    let fallback = loadedSite.enabledBuildings.first?.code ?? loadedSite.buildings.first?.code ?? "guiyuan"
+                    assignIfChanged(\.selectedDorm, fallback)
                 }
             }
             let building = selectedDorm ?? site?.enabledBuildings.first?.code ?? "guiyuan"
@@ -364,20 +393,25 @@ public final class AppStore {
             }
 
             let merged = BoardSnapshot.preferLatest(incoming: incoming, current: board)
-            self.board = merged
-            self.boardFromCache = false
-            self.boardError = nil
-            self.boardErrorStatusCode = 0
+            let boardDidChange = (self.board != merged)
+            if boardDidChange {
+                self.board = merged
+            }
+            assignIfChanged(\.boardFromCache, false)
+            assignIfChanged(\.boardError, nil)
+            assignIfChanged(\.boardErrorStatusCode, 0)
             self.lastBoardRefreshAt = Date()
 
-            if let incomingClock = merged.clock {
+            if let incomingClock = merged.clock, incomingClock.serverNow != self.clock.serverNow {
                 self.clock = incomingClock
             }
             if let loadedQueues = await queueFetch {
-                self.queues = loadedQueues
+                assignIfChanged(\.queues, loadedQueues)
             }
 
-            roomCache.save(snapshot: merged, origin: apiClient.endpoint.originString)
+            if boardDidChange {
+                persistRoomCacheOffMain(snapshot: merged, origin: apiClient.endpoint.originString)
+            }
         } catch {
             recordBoardError(error)
         }
@@ -385,18 +419,25 @@ public final class AppStore {
 
     public func refreshAccountAndTasks() async {
         guard let stored = sessionStore.readSession() else {
-            isLoggedIn = false
-            sessionRestoring = false
-            authReady = true
+            assignIfChanged(\.isLoggedIn, false)
+            assignIfChanged(\.sessionRestoring, false)
+            assignIfChanged(\.authReady, true)
             return
         }
 
         do {
             let loadedProfile = try await apiClient.fetchProfile()
-            self.profile = loadedProfile
-            self.isLoggedIn = true
-            self.authError = nil
-            _ = try? sessionStore.updateCachedProfile(loadedProfile, ifSessionMatches: stored.sessionId)
+            let profileChanged = (self.profile != loadedProfile)
+            if profileChanged {
+                self.profile = loadedProfile
+                let sessionStoreRef = self.sessionStore
+                let sessionId = stored.sessionId
+                Task.detached(priority: .utility) {
+                    _ = try? sessionStoreRef.updateCachedProfile(loadedProfile, ifSessionMatches: sessionId)
+                }
+            }
+            assignIfChanged(\.isLoggedIn, true)
+            assignIfChanged(\.authError, nil)
 
             if selectedDorm == nil && !loadedProfile.dormBuilding.isEmpty {
                 selectedDorm = loadedProfile.dormBuilding
@@ -413,40 +454,48 @@ public final class AppStore {
                 permsFetch, tasksFetch, favsFetch, queueNoticesFetch, channelNoticesFetch, annSettingsFetch
             )
 
-            self.rawPermissionsJSON = permsJSON
-            self.access = Self.buildAccessPermissions(profile: loadedProfile, rawJSON: permsJSON)
+            assignIfChanged(\.rawPermissionsJSON, permsJSON)
+            let nextAccess = Self.buildAccessPermissions(profile: loadedProfile, rawJSON: permsJSON)
+            assignIfChanged(\.access, nextAccess)
 
             if let tasksResponse {
-                if let srvNow = tasksResponse.serverNow {
+                if let srvNow = tasksResponse.serverNow, srvNow != self.clock.serverNow {
                     self.clock = PlatformClock(serverNow: srvNow)
                 }
                 let reconciled = tombstones.reconcile(incomingTasks: tasksResponse.tasks, now: clock.now())
-                self.tasks = reconciled
+                let tasksChanged = (self.tasks != reconciled)
+                if tasksChanged {
+                    self.tasks = reconciled
+                }
                 let syncedAt = clock.now()
                 self.savedLaundrySyncedAt = syncedAt
-                savedLaundryStore.save(
-                    tasks: reconciled,
-                    origin: apiClient.endpoint.originString,
-                    userId: loadedProfile.id,
-                    sessionId: stored.sessionId,
-                    syncedAt: syncedAt
-                )
+                if tasksChanged {
+                    persistLaundryStoreOffMain(
+                        tasks: reconciled,
+                        origin: apiClient.endpoint.originString,
+                        userId: loadedProfile.id,
+                        sessionId: stored.sessionId,
+                        syncedAt: syncedAt
+                    )
+                }
                 evaluateOverduePrompt()
             }
 
             if let loadedFavs {
-                self.favorites = loadedFavs
+                assignIfChanged(\.favorites, loadedFavs)
             }
             if let loadedQueueNotices {
-                self.queueNotices = loadedQueueNotices
-                self.hasUnreadQueueNotice = loadedQueueNotices.contains { $0.active && $0.readAt == nil }
+                assignIfChanged(\.queueNotices, loadedQueueNotices)
+                let nextQueueUnread = loadedQueueNotices.contains { $0.active && $0.readAt == nil }
+                assignIfChanged(\.hasUnreadQueueNotice, nextQueueUnread)
             }
             if let loadedChannelNotices {
-                self.hasUnreadChannelMention = loadedChannelNotices.contains { $0.readAt == nil }
+                let nextChannelUnread = loadedChannelNotices.contains { $0.readAt == nil }
+                assignIfChanged(\.hasUnreadChannelMention, nextChannelUnread)
             }
             if let loadedAnnSettings {
-                self.announcementSettings = loadedAnnSettings
-                self.announcementsEnabled = loadedAnnSettings.enabled
+                assignIfChanged(\.announcementSettings, loadedAnnSettings)
+                assignIfChanged(\.announcementsEnabled, loadedAnnSettings.enabled)
             }
 
             self.lastAccountRefreshAt = Date()
@@ -467,7 +516,7 @@ public final class AppStore {
             }
         } catch {
             // Preserve offline tasks and profile during transient network outages.
-            self.lastErrorEventId = (error as? APIError)?.eventId
+            assignIfChanged(\.lastErrorEventId, (error as? APIError)?.eventId)
         }
     }
 
@@ -487,7 +536,7 @@ public final class AppStore {
 
         if persistToProfile && isLoggedIn {
             if let updated = try? await apiClient.updateProfile(ProfileUpdateRequest(dormBuilding: code)) {
-                self.profile = updated
+                assignIfChanged(\.profile, updated)
             }
         }
 
@@ -592,7 +641,7 @@ public final class AppStore {
             self.selectedTab = .settings
         case .deprecatedSkillLink:
             self.selectedTab = .assistant
-            self.deepLinkNotice = "旧版技能链接已下线，请在「设置 → AI 助手」配置 MCP 服务。"
+            self.deepLinkNotice = "旧版技能链接已下线，请在「我的 → AI 助手」配置 MCP 服务。"
         }
     }
 
@@ -644,6 +693,8 @@ public final class AppStore {
     }
 
     private func clearLocalAuthenticatedState() async {
+        themeWidgetSyncTask?.cancel()
+        lastPublishedWidgetFingerprint = nil
         savedLaundryStore.clearAll()
         appGroupStore.clear()
         reloadWidgets()
@@ -780,7 +831,7 @@ public final class AppStore {
             )
         }
 
-        // Write strictly redacted snapshot to App Group (zero credentials/notes/userId).
+        // Write strictly redacted snapshot to App Group ONLY when content fingerprint changed.
         if isLoggedIn {
             let snapshot = WidgetRedactedSnapshot.redacted(
                 from: activeTasks,
@@ -789,11 +840,22 @@ public final class AppStore {
                 serverNow: now,
                 generatedAt: Date()
             )
-            try? appGroupStore.save(snapshot)
-        } else {
+            let fingerprint = WidgetSnapshotFingerprint(
+                isLoggedIn: true,
+                dormBuildingName: snapshot.dormBuildingName,
+                theme: snapshot.theme,
+                tasks: snapshot.tasks
+            )
+            if fingerprint != lastPublishedWidgetFingerprint || confirmedRemovalTaskId != nil {
+                try? appGroupStore.save(snapshot)
+                lastPublishedWidgetFingerprint = fingerprint
+                reloadWidgets()
+            }
+        } else if lastPublishedWidgetFingerprint != nil || appGroupStore.load() != nil {
             appGroupStore.clear()
+            lastPublishedWidgetFingerprint = nil
+            reloadWidgets()
         }
-        reloadWidgets()
 
         guard isLoggedIn else { return }
 
@@ -860,9 +922,13 @@ public final class AppStore {
 
     public func updateProfile(_ request: ProfileUpdateRequest) async throws -> UserProfile {
         let updated = try await apiClient.updateProfile(request)
-        self.profile = updated
+        assignIfChanged(\.profile, updated)
         if let session = sessionStore.readSession() {
-            _ = try? sessionStore.updateCachedProfile(updated, ifSessionMatches: session.sessionId)
+            let storeRef = self.sessionStore
+            let sid = session.sessionId
+            Task.detached(priority: .utility) {
+                _ = try? storeRef.updateCachedProfile(updated, ifSessionMatches: sid)
+            }
         }
         if let dorm = request.dormBuilding, !dorm.isEmpty {
             selectedDorm = dorm
@@ -889,9 +955,13 @@ public final class AppStore {
 
     public func updateNotifyPreferences(on: Bool? = nil, leadMin: Int? = nil) async throws {
         let updated = try await apiClient.updateNotificationPreferences(on: on, leadMin: leadMin)
-        self.profile = updated
+        assignIfChanged(\.profile, updated)
         if let session = sessionStore.readSession() {
-            _ = try? sessionStore.updateCachedProfile(updated, ifSessionMatches: session.sessionId)
+            let storeRef = self.sessionStore
+            let sid = session.sessionId
+            Task.detached(priority: .utility) {
+                _ = try? storeRef.updateCachedProfile(updated, ifSessionMatches: sid)
+            }
         }
         await syncPushInstallationIfAuthenticated()
         await syncWidgetsAndLiveActivities()
@@ -899,18 +969,18 @@ public final class AppStore {
 
     public func setAnnouncementsEnabled(_ enabled: Bool) async throws {
         let updated = try await apiClient.updateAnnouncementsEnabled(enabled)
-        self.announcementSettings = updated
-        self.announcementsEnabled = updated.enabled
+        assignIfChanged(\.announcementSettings, updated)
+        assignIfChanged(\.announcementsEnabled, updated.enabled)
     }
 
     public func toggleFavorite(machineId: String) async throws {
         let updated = try await apiClient.toggleFavoriteMachine(machineId: machineId)
-        self.favorites = updated
+        assignIfChanged(\.favorites, updated)
     }
 
     public func updateFavorites(_ prefs: LaundryPreferences) async throws {
         let updated = try await apiClient.updateFavorites(prefs)
-        self.favorites = updated
+        assignIfChanged(\.favorites, updated)
     }
 
     public func dismissSplashAnnouncement(neverAgain: Bool) async {
@@ -918,8 +988,8 @@ public final class AppStore {
         activeSplashAnnouncement = nil
         if neverAgain && isLoggedIn {
             if let updated = try? await apiClient.dismissAnnouncement(id: item.id, version: item.version) {
-                self.announcementSettings = updated
-                self.announcementsEnabled = updated.enabled
+                assignIfChanged(\.announcementSettings, updated)
+                assignIfChanged(\.announcementsEnabled, updated.enabled)
             }
         }
     }
@@ -936,10 +1006,10 @@ public final class AppStore {
             let manifest = try await apiClient.fetchIOSUpdateManifest()
             if manifest.isNewer(thanBuild: appBuildNumber) {
                 if manual || ignoredUpdateBuild != String(manifest.build) {
-                    self.updateCheckResult = manifest
+                    assignIfChanged(\.updateCheckResult, manifest)
                 }
             } else if manual {
-                self.updateCheckResult = manifest
+                assignIfChanged(\.updateCheckResult, manifest)
             }
         } catch {
             if manual {
@@ -956,19 +1026,54 @@ public final class AppStore {
     }
 
     public func clearBoardError() {
-        boardError = nil
-        boardErrorStatusCode = 0
+        assignIfChanged(\.boardError, nil)
+        assignIfChanged(\.boardErrorStatusCode, 0)
     }
 
     public func clearDeepLinkNotice() {
-        deepLinkNotice = nil
+        assignIfChanged(\.deepLinkNotice, nil)
     }
 
     // MARK: - Internal Helpers
 
+    private func assignIfChanged<T: Equatable>(
+        _ keyPath: ReferenceWritableKeyPath<AppStore, T>,
+        _ newValue: T
+    ) {
+        if self[keyPath: keyPath] != newValue {
+            self[keyPath: keyPath] = newValue
+        }
+    }
+
+    private func persistRoomCacheOffMain(snapshot: BoardSnapshot, origin: String) {
+        let cacheRef = self.roomCache
+        Task.detached(priority: .utility) {
+            cacheRef.save(snapshot: snapshot, origin: origin)
+        }
+    }
+
+    private func persistLaundryStoreOffMain(
+        tasks: [LaundryTask],
+        origin: String,
+        userId: String,
+        sessionId: String,
+        syncedAt: Date
+    ) {
+        let storeRef = self.savedLaundryStore
+        Task.detached(priority: .utility) {
+            storeRef.save(
+                tasks: tasks,
+                origin: origin,
+                userId: userId,
+                sessionId: sessionId,
+                syncedAt: syncedAt
+            )
+        }
+    }
+
     private func loadMobileConfig() async {
         if let config = try? await apiClient.fetchMobileConfig() {
-            self.mobileConfig = config
+            assignIfChanged(\.mobileConfig, config)
         }
     }
 
@@ -980,7 +1085,7 @@ public final class AppStore {
         }
         for item in items {
             if announcementSettings.dismissed[item.id] != item.version {
-                self.activeSplashAnnouncement = item
+                assignIfChanged(\.activeSplashAnnouncement, item)
                 break
             }
         }
@@ -996,7 +1101,7 @@ public final class AppStore {
             now: clock.now()
         )
         if let candidate, !dismissedOverdueTaskIds.contains(candidate.id) {
-            self.overduePromptTask = candidate
+            assignIfChanged(\.overduePromptTask, candidate)
         }
     }
 
@@ -1024,6 +1129,12 @@ public final class AppStore {
                 tasks: mappedTasks
             )
             try appGroupStore.save(snapshot)
+            lastPublishedWidgetFingerprint = WidgetSnapshotFingerprint(
+                isLoggedIn: true,
+                dormBuildingName: snapshot.dormBuildingName,
+                theme: snapshot.theme,
+                tasks: snapshot.tasks
+            )
             reloadWidgets()
             return true
         } catch {
@@ -1054,7 +1165,7 @@ public final class AppStore {
         guard let stored = sessionStore.readSession(), !stored.userId.isEmpty else { return }
         let syncedAt = clock.now()
         savedLaundrySyncedAt = syncedAt
-        savedLaundryStore.save(
+        persistLaundryStoreOffMain(
             tasks: tasks,
             origin: apiClient.endpoint.originString,
             userId: stored.userId,
@@ -1071,13 +1182,13 @@ public final class AppStore {
 
     private func recordBoardError(_ error: any Error) {
         if let apiError = error as? APIError {
-            boardError = apiError.message
-            boardErrorStatusCode = apiError.status
-            lastErrorEventId = apiError.eventId
+            assignIfChanged(\.boardError, apiError.message)
+            assignIfChanged(\.boardErrorStatusCode, apiError.status)
+            assignIfChanged(\.lastErrorEventId, apiError.eventId)
         } else {
-            boardError = error.localizedDescription
-            boardErrorStatusCode = 0
-            lastErrorEventId = APIError.generateClientEventId()
+            assignIfChanged(\.boardError, error.localizedDescription)
+            assignIfChanged(\.boardErrorStatusCode, 0)
+            assignIfChanged(\.lastErrorEventId, APIError.generateClientEventId())
         }
     }
 

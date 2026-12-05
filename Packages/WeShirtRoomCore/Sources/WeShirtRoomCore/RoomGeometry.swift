@@ -641,20 +641,23 @@ public enum RoomGeometry {
         let paint = MeshBuilder()
         let metal = MeshBuilder()
         let glow = MeshBuilder()
-        let wall = rgb(0xBCAC88)
-        let tile = rgb(0xAC966E)
-        let frame = rgb(0x101418)
+        // Bright architectural warm-ivory ceramic palette matching Android v0.1.12 reference.
+        let wall = rgb(0xE8E3D8)
+        let tile = rgb(0xDCD7C9)
+        let ceiling = rgb(0xF0EDE5)
+        let frame = rgb(0x1E252B)
         let pipe = rgb(0x8A98A5)
         let end: Float = 4.42 + extraDepth
         let depth: Float = 6.52 + extraDepth
         let center: Float = 1.16 + extraDepth / 2.0
 
+        // Flush architectural floor slab (grout lines are shaded analytically in MSL via fwidth).
         paint.box(0, -0.055, center, 4.1, 0.11, depth, color: tile)
-        for i in -4...4 {
-            paint.box(Float(i) * 0.5, 0.004, center, 0.008, 0.005, depth, color: rgb(0x786949))
-        }
-        for i in 0...Int(depth / 0.5) {
-            paint.box(0, 0.005, -2.1 + Float(i) * 0.5, 4.1, 0.005, 0.008, color: rgb(0x786949))
+
+        // Flush recessed center floor drain grate in Guiyuan aisle (0.34 m x 0.14 m).
+        metal.box(0, 0.0012, 0.50, 0.34, 0.0024, 0.14, color: rgb(0xA4A8AA))
+        for i in -3...3 {
+            paint.box(Float(i) * 0.042, 0.0026, 0.50, 0.014, 0.0012, 0.095, color: rgb(0x474E54))
         }
 
         // Single-sided inward walls let the camera orbit outside without opaque or transparent occlusion.
@@ -668,25 +671,19 @@ public enum RoomGeometry {
             ]
             let ordered = side < 0 ? Array(points.reversed()) : points
             paint.face(ordered[0], ordered[1], ordered[2], ordered[3], color: wall)
-            for i in 0...Int(depth / 0.3) {
-                paint.box(side * 2.011, 1.3, -2.1 + Float(i) * 0.3, 0.008, 2.6, 0.006, color: rgb(0x8C8068))
-            }
-            for row in 1...8 {
-                paint.box(side * 2.009, Float(row) * 0.3, center, 0.008, 0.006, depth, color: rgb(0x8C8068))
-            }
             metal.box(side * 1.97, 0.16, center, 0.025, 0.06, depth, color: pipe)
             metal.box(side * 1.97, 1.2, 0.55, 0.025, 0.035, 5.15, color: pipe)
         }
 
-        // Inward-facing ceiling and two warm-white grid lamps.
+        // Inward-facing bright ceiling and two warm-white grid lamps.
         paint.face(
             SIMD3(-2.05, 2.7, -2.1), SIMD3(2.05, 2.7, -2.1),
             SIMD3(2.05, 2.7, Double(end)), SIMD3(-2.05, 2.7, Double(end)),
-            color: rgb(0x4A4E56)
+            color: ceiling
         )
         for x: Float in [-0.85, 0.85] {
-            metal.box(x, 2.63, 0.6, 0.36, 0.06, 1.3, color: rgb(0x3A4048))
-            glow.box(x, 2.595, 0.6, 0.29, 0.02, 1.2, color: rgb(0xFFF4E2))
+            metal.box(x, 2.63, 0.6, 0.36, 0.06, 1.3, color: rgb(0xB8BDC2))
+            glow.box(x, 2.595, 0.6, 0.29, 0.02, 1.2, color: rgb(0xFFF8EE))
         }
 
         // Rear wall assembled around two 1.35 x 1.30 m windows.
@@ -696,7 +693,7 @@ public enum RoomGeometry {
         for side: Float in [-1, 1] {
             let x = side * 0.845
             paint.box(side * 1.785, 1.5, -2.1, 0.53, 1.3, 0.07, color: wall)
-            glow.box(x, 1.5, -2.115, 1.29, 1.22, 0.025, color: rgb(0xA7C7DA))
+            glow.box(x, 1.5, -2.115, 1.29, 1.22, 0.025, color: rgb(0xDCEAF2))
             for dy: Float in [-0.65, 0.65] {
                 metal.box(x, 1.5 + dy, -2.032, 1.35, 0.06, 0.06, color: frame)
             }
@@ -704,7 +701,7 @@ public enum RoomGeometry {
                 metal.box(x + dx, 1.5, -2.03, 0.045, 1.3, 0.06, color: frame)
             }
         }
-        paint.box(0, 0.79, -1.99, 3.28, 0.06, 0.14, color: rgb(0x726452))
+        paint.box(0, 0.79, -1.99, 3.28, 0.06, 0.14, color: rgb(0xDDD6C8))
 
         // Open wooden door, entrance piers, breaker, and one-sided hall backdrop.
         for side: Float in [-1, 1] {
@@ -723,7 +720,8 @@ public enum RoomGeometry {
             SIMD3(-0.45, 2.2, Double(end) + 0.91), SIMD3(0.45, 2.2, Double(end) + 0.91),
             color: rgb(0x775A3D)
         )
-        glow.box(0, 0.011, end - 0.12, 2.6, 0.012, 0.08, color: rgb(0x22C55E))
+        // Flush brushed architectural threshold strip at entrance (avoids glaring neon bar behind bottom legend).
+        metal.box(0, 0.002, end - 0.12, 2.2, 0.004, 0.075, color: rgb(0xB8B5AC))
         paint.box(1.62, 1.5, 3.95, 0.56, 0.24, 0.10, color: rgb(0xB4BAC2))
         for i in 0...4 {
             metal.box(1.42 + Float(i) * 0.1, 1.5, 3.88, 0.055, 0.10, 0.035, color: rgb(0x252C32))
@@ -781,24 +779,19 @@ public enum RoomGeometry {
         let paint = MeshBuilder()
         let metal = MeshBuilder()
         let glow = MeshBuilder()
-        let wall = rgb(0xBCAC88)
-        let floor = rgb(0xAC966E)
-        let grout = rgb(0x786949)
-        let wallGrout = rgb(0x8C8068)
-        let frame = rgb(0x101418)
+        // Unified architectural warm-ivory ceramic palette matching Guiyuan.
+        let wall = rgb(0xE8E3D8)
+        let floor = rgb(0xDCD7C9)
+        let ceiling = rgb(0xF0EDE5)
+        let frame = rgb(0x1E252B)
         let width: Float = 3.44
         let depth: Float = 5.94
         let back = RoomUtilityLayout.liuyuanRearWall
         let entrance = back + depth
         let center = back + depth / 2.0
 
-        paint.box(0, -0.053, center, width, 0.10, depth, color: floor)
-        for column in -3...3 {
-            paint.box(Float(column) * 0.45, -0.001, center, 0.007, 0.005, depth, color: grout)
-        }
-        for row in 1...13 {
-            paint.box(0, 0.001, back + Float(row) * 0.45, width, 0.004, 0.007, color: grout)
-        }
+        // Flush floor slab without raised grout boxes (grout rendered analytically in MSL).
+        paint.box(0, -0.053, center, width, 0.106, depth, color: floor)
 
         for side: Float in [-1, 1] {
             let x = side * width / 2.0
@@ -810,23 +803,17 @@ public enum RoomGeometry {
             ]
             let faces = side < 0 ? Array(corners.reversed()) : corners
             paint.face(faces[0], faces[1], faces[2], faces[3], color: wall)
-            for row in 1...5 {
-                paint.box(x - side * 0.008, 0.43 * Float(row), center, 0.005, 0.006, depth, color: wallGrout)
-            }
-            for col in 1...10 {
-                paint.box(x - side * 0.009, 1.28, back + 0.55 * Float(col), 0.005, 2.56, 0.006, color: wallGrout)
-            }
-            paint.box(x - side * 0.016, 0.076, center, 0.027, 0.15, depth, color: rgb(0xBAAF9D))
+            paint.box(x - side * 0.016, 0.076, center, 0.027, 0.15, depth, color: rgb(0xD8D2C5))
         }
 
         paint.face(
             SIMD3(-1.72, 2.59, Double(back)), SIMD3(1.72, 2.59, Double(back)),
             SIMD3(1.72, 2.59, Double(entrance)), SIMD3(-1.72, 2.59, Double(entrance)),
-            color: rgb(0x4A4E56)
+            color: ceiling
         )
         for z: Float in [0.14, 2.13] {
-            paint.box(0.14, 2.545, z, 0.56, 0.05, 0.39, color: rgb(0x3A4048))
-            glow.box(0.14, 2.515, z, 0.47, 0.015, 0.30, color: rgb(0xFFF4E2))
+            paint.box(0.14, 2.545, z, 0.56, 0.05, 0.39, color: rgb(0xB8BDC2))
+            glow.box(0.14, 2.515, z, 0.47, 0.015, 0.30, color: rgb(0xFFF8EE))
         }
 
         let winCenter = RoomUtilityLayout.liuyuanWindowCenter
@@ -841,8 +828,8 @@ public enum RoomGeometry {
         paint.box(0, (top + 2.56) / 2.0, back, width, 2.56 - top, 0.09, color: wall)
         paint.box((winLeft - width / 2.0) / 2.0, mid, back, winLeft + width / 2.0, top - sill, 0.09, color: wall)
         paint.box((winRight + width / 2.0) / 2.0, mid, back, width / 2.0 - winRight, top - sill, 0.09, color: wall)
-        paint.box(winCenter, sill - 0.014, back + 0.06, 1.37, 0.06, 0.19, color: rgb(0xD5CDBD))
-        glow.box(winCenter, mid, back - 0.018, winWidth - 0.03, top - sill - 0.04, 0.018, color: rgb(0xB7D3D4))
+        paint.box(winCenter, sill - 0.014, back + 0.06, 1.37, 0.06, 0.19, color: rgb(0xDDD6C8))
+        glow.box(winCenter, mid, back - 0.018, winWidth - 0.03, top - sill - 0.04, 0.018, color: rgb(0xDCEAF2))
         for offset: Float in [-0.38, 0.12, 0.42] {
             glow.box(winCenter + offset, mid - 0.21, back - 0.002, 0.18, 0.39, 0.009, color: rgb(0x9CBEB2))
         }

@@ -54,25 +54,25 @@ public struct WeShirtErrorBanner: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(WeShirtStatusColor.fault)
                     .font(.subheadline)
-                    .padding(.top, 2)
-                VStack(alignment: .leading, spacing: 4) {
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 3) {
                     Text(message)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(traceLabel)
-                        .font(.caption.monospaced())
+                        .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
                 Spacer(minLength: 0)
             }
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Button {
                     #if canImport(UIKit)
                     UIPasteboard.general.string = "\(message) (\(traceLabel))"
@@ -95,12 +95,12 @@ public struct WeShirtErrorBanner: View {
         }
         .padding(14)
         .background(
-            WeShirtStatusColor.fault.opacity(0.12),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            WeShirtStatusColor.fault.opacity(0.10),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(WeShirtStatusColor.fault.opacity(0.28), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(WeShirtStatusColor.fault.opacity(0.24), lineWidth: 0.75)
         )
         .accessibilityIdentifier("weshirt-error-banner")
     }
@@ -142,7 +142,7 @@ public extension View {
     }
 }
 
-/// Collapsible card matching the 11-section settings layout with motion-safe disclosure.
+/// Refined native iOS Settings-style collapsible card with tinted icon badge, hairline divider, and soft light elevation.
 public struct CollapsibleSettingsSection<Content: View>: View {
     public let id: String
     public let title: String
@@ -152,6 +152,7 @@ public struct CollapsibleSettingsSection<Content: View>: View {
     private let content: Content
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.weShirtTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
@@ -183,27 +184,32 @@ public struct CollapsibleSettingsSection<Content: View>: View {
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: systemImage)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(.tint)
-                        .frame(width: 24)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(theme.accent)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            theme.accentSoftSurface,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
-                            .font(.headline)
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                         if let subtitle, !subtitle.isEmpty {
                             Text(subtitle)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -211,11 +217,13 @@ public struct CollapsibleSettingsSection<Content: View>: View {
 
             if isExpanded {
                 Divider()
-                    .padding(.horizontal, 16)
+                    .opacity(0.6)
+                    .padding(.horizontal, 14)
                 VStack(alignment: .leading, spacing: 12) {
                     content
                 }
-                .padding(16)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 14)
             }
         }
         .background(
@@ -224,8 +232,9 @@ public struct CollapsibleSettingsSection<Content: View>: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(WeShirtTheme.cardBorder(for: colorScheme), lineWidth: 1)
+                .strokeBorder(WeShirtTheme.cardBorder(for: colorScheme), lineWidth: 0.75)
         )
+        .shadow(color: WeShirtTheme.cardShadow(for: colorScheme), radius: 8, y: 2)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings-section-\(id)")
     }

@@ -28,7 +28,10 @@ public struct MetalMeshResource {
     public let indexCount: Int
     public let vertexCount: Int
     public let material: RoomMaterialKind
-    public var modelMatrix: simd_float4x4
+    public var modelMatrix: simd_float4x4 {
+        didSet { normalMatrix = Self.computeNormalMatrix(modelMatrix) }
+    }
+    public private(set) var normalMatrix: simd_float4x4
 
     public init(
         vertexBuffer: MTLBuffer,
@@ -44,6 +47,63 @@ public struct MetalMeshResource {
         self.vertexCount = vertexCount
         self.material = material
         self.modelMatrix = modelMatrix
+        self.normalMatrix = Self.computeNormalMatrix(modelMatrix)
+    }
+
+    public static func computeNormalMatrix(_ model: simd_float4x4) -> simd_float4x4 {
+        let upper = simd_float3x3(
+            SIMD3(model.columns.0.x, model.columns.0.y, model.columns.0.z),
+            SIMD3(model.columns.1.x, model.columns.1.y, model.columns.1.z),
+            SIMD3(model.columns.2.x, model.columns.2.y, model.columns.2.z)
+        )
+        let invT = upper.inverse.transpose
+        return simd_float4x4(
+            SIMD4(invT.columns.0, 0),
+            SIMD4(invT.columns.1, 0),
+            SIMD4(invT.columns.2, 0),
+            SIMD4(0, 0, 0, 1)
+        )
+    }
+}
+
+/// Internal reference-type draw node keeping precomputed `RoomDrawUniforms` (including cached `normalMatrix`)
+/// so animated transforms update in-place with zero per-frame heap allocations or matrix inversions.
+private final class DrawNode {
+    let vertexBuffer: MTLBuffer
+    let indexBuffer: MTLBuffer
+    let indexCount: Int
+    let vertexCount: Int
+    let material: RoomMaterialKind
+    var drawUniforms: RoomDrawUniforms
+
+    init(
+        vertexBuffer: MTLBuffer,
+        indexBuffer: MTLBuffer,
+        indexCount: Int,
+        vertexCount: Int,
+        material: RoomMaterialKind,
+        roomHalfWidth: Float,
+        roomRearZ: Float,
+        modelMatrix: simd_float4x4 = matrix_identity_float4x4
+    ) {
+        self.vertexBuffer = vertexBuffer
+        self.indexBuffer = indexBuffer
+        self.indexCount = indexCount
+        self.vertexCount = vertexCount
+        self.material = material
+        var u = RoomDrawUniforms()
+        u.modelMatrix = modelMatrix
+        u.normalMatrix = MetalMeshResource.computeNormalMatrix(modelMatrix)
+        u.roughness = material.roughness
+        u.metallic = material.metallic
+        u.padding0 = roomHalfWidth
+        u.padding1 = roomRearZ
+        self.drawUniforms = u
+    }
+
+    func setModelMatrix(_ matrix: simd_float4x4) {
+        drawUniforms.modelMatrix = matrix
+        drawUniforms.normalMatrix = MetalMeshResource.computeNormalMatrix(matrix)
     }
 }
 
@@ -65,7 +125,8 @@ private final class GpuTimingBox: @unchecked Sendable {
 }
 
 /// Core Metal 3D laundry room renderer (macOS & iOS).
-/// Two-pass forward pipeline: 1 directional shadow map pass + 1 MSAA PBR/PCF/SH-IBL/ACES color pass.
+/// Two-pass forward pipeline with dirty-tracked directional shadow caching, pipeline-grouped draw buckets,
+/// cached normal matrices (zero per-frame heap allocations/inversions), and non-blocking 3-frame semaphore.
 public final class MetalRoomRenderer {
     public static let openDoorAngle: Float = -1.72
     public static let animatedStates: Set<RoomMachineState> = [.running, .finishing]
@@ -90,6 +151,10 @@ public final class MetalRoomRenderer {
 
     private var shadowMapSize: Int = 1024
     private var shadowTexture: MTLTexture?
+    private var shadowMapDirty: Bool = true
+
+    /// Non-blocking 3-frame in-flight limiter preventing GPU queue pile-up without stalling the main thread.
+    private let inFlightSemaphore = DispatchSemaphore(value: 3)
 
     // Scene state
     public private(set) var roomScene: RoomSceneKind = .guiyuan
@@ -97,27 +162,35 @@ public final class MetalRoomRenderer {
     public private(set) var positions: [RoomSlot] = []
     private var extraDepth: Float = 0
 
-    private var environmentMeshes: [MetalMeshResource] = []
-    private var bodyMeshes: [MetalMeshResource] = []
-    private var statusMeshes: [String: MetalMeshResource] = [:]
-    private var garmentMeshes: [String: MetalMeshResource] = [:]
+    private var environmentNodes: [DrawNode] = []
+    private var bodyNodes: [DrawNode] = []
+    private var statusNodes: [String: DrawNode] = [:]
+    private var garmentNodes: [String: DrawNode] = [:]
     private var garmentAngles: [String: Float] = [:]
-    private var doorMeshes: [String: MetalMeshResource] = [:]
-    private var glassMeshes: [String: MetalMeshResource] = [:]
+    private var doorNodes: [String: DrawNode] = [:]
+    private var glassNodes: [String: DrawNode] = [:]
     private var doorAngles: [String: Float] = [:]
-    private var waterMeshes: [String: MetalMeshResource] = [:]
-    private var bucketMeshes: [String: MetalMeshResource] = [:]
+    private var waterNodes: [String: DrawNode] = [:]
+    private var bucketNodes: [String: DrawNode] = [:]
 
     private var windows: [RoomWindow] = []
-    private var windowMeshes: [MetalMeshResource] = []
-    private var windowPanes: [MetalMeshResource] = []
+    private var windowNodes: [DrawNode] = []
+    private var windowPaneNodes: [DrawNode] = []
     private var windowMotions: [FixtureMotion] = []
     public private(set) var windowTravel: [Float] = []
 
     private var faucetMotion = FixtureMotion(duration: 0.30)
-    private var faucetHandleMesh: MetalMeshResource?
-    private var faucetWaterMesh: MetalMeshResource?
-    private var faucetSplashMesh: MetalMeshResource?
+    private var faucetHandleNode: DrawNode?
+    private var faucetWaterNode: DrawNode?
+    private var faucetSplashNode: DrawNode?
+
+    // Pre-sorted pipeline draw caches (rebuilt only when geometry membership changes, never per frame).
+    private var drawCacheDirty: Bool = true
+    private var cachedShadowCasters: [DrawNode] = []
+    private var cachedSurfaceNodes: [DrawNode] = []
+    private var cachedDrumNodes: [DrawNode] = []
+    private var cachedGlowNodes: [DrawNode] = []
+    private var cachedGlassNodes: [DrawNode] = []
 
     // Camera & animation state
     public private(set) var yaw: Double = 0
@@ -139,11 +212,25 @@ public final class MetalRoomRenderer {
     private var overviewFitHeight: Int = 0
     private var overviewFitLayout: UInt64 = .max
 
+    // Cached static light projection (independent of camera orbit/zoom).
+    private static let lightDirectionNormalized: SIMD3<Float> = simd_normalize(SIMD3<Float>(-0.42, -1.0, -0.35))
+    private static let cachedLightViewProjection: simd_float4x4 = {
+        let lightCenter = SIMD3<Float>(0, 0.9, 1.0)
+        let lightEye = lightCenter - lightDirectionNormalized * 7.5
+        let lightView = MetalRoomRenderer.lookAtMatrix(eye: lightEye, target: lightCenter, up: SIMD3<Float>(0, 1, 0))
+        let lightProj = MetalRoomRenderer.orthographicMatrix(left: -4.2, right: 4.2, bottom: -4.5, top: 4.5, near: 0.5, far: 16.0)
+        return lightProj * lightView
+    }()
+
     // Stats & GPU timing
     private let gpuTimingBox = GpuTimingBox()
     public private(set) var renderedFrames: UInt64 = 0
+    public private(set) var shadowPassCount: UInt64 = 0
     public private(set) var rejectedFrames: UInt64 = 0
     public private(set) var disposed: Bool = false
+
+    private var roomHalfWidth: Float { roomScene == .liuyuan ? 1.72 : 2.05 }
+    private var roomRearZ: Float { roomScene == .liuyuan ? RoomUtilityLayout.liuyuanRearWall : -2.10 }
 
     public var latestGpuDurationSeconds: TimeInterval? {
         gpuTimingBox.load()
@@ -173,12 +260,12 @@ public final class MetalRoomRenderer {
     }
 
     public var totalMeshCount: Int {
-        environmentMeshes.count + bodyMeshes.count + statusMeshes.count + garmentMeshes.count
-            + doorMeshes.count + glassMeshes.count + waterMeshes.count + bucketMeshes.count
-            + windowMeshes.count + windowPanes.count
-            + (faucetHandleMesh != nil ? 1 : 0)
-            + (faucetWaterMesh != nil ? 1 : 0)
-            + (faucetSplashMesh != nil ? 1 : 0)
+        environmentNodes.count + bodyNodes.count + statusNodes.count + garmentNodes.count
+            + doorNodes.count + glassNodes.count + waterNodes.count + bucketNodes.count
+            + windowNodes.count + windowPaneNodes.count
+            + (faucetHandleNode != nil ? 1 : 0)
+            + (faucetWaterNode != nil ? 1 : 0)
+            + (faucetSplashNode != nil ? 1 : 0)
     }
 
     public func statistics(surfaceReady: Bool, failureEvent: String? = nil) -> RoomRenderStatistics {
@@ -308,6 +395,7 @@ public final class MetalRoomRenderer {
         }
         tex.label = "WeShirt.RoomShadowMap"
         shadowTexture = tex
+        shadowMapDirty = true
     }
 
     public func loadScene(_ scene: RoomSceneKind) throws {
@@ -317,43 +405,44 @@ public final class MetalRoomRenderer {
         positions.removeAll()
         extraDepth = 0
         clearMachineMeshes()
-        environmentMeshes.removeAll()
-        windowMeshes.removeAll()
-        windowPanes.removeAll()
-        faucetHandleMesh = nil
-        faucetWaterMesh = nil
-        faucetSplashMesh = nil
+        environmentNodes.removeAll()
+        windowNodes.removeAll()
+        windowPaneNodes.removeAll()
+        faucetHandleNode = nil
+        faucetWaterNode = nil
+        faucetSplashNode = nil
         faucetMotion = FixtureMotion(duration: 0.30)
 
         let env = scene == .liuyuan ? RoomGeometry.liuyuanEnvironment() : RoomGeometry.environment(extraDepth: 0)
         for (kind, data) in env {
-            if let mesh = try uploadMesh(data, material: kind) {
-                environmentMeshes.append(mesh)
+            if let node = try uploadNode(data, material: kind) {
+                environmentNodes.append(node)
             }
         }
 
         windows = RoomInteractions.windows(for: scene)
         windowMotions = Array(repeating: FixtureMotion(duration: 0.34), count: windows.count)
         windowTravel = Array(repeating: 0, count: windows.count)
-        for (index, win) in windows.enumerated() {
-            if var sash = try uploadMesh(RoomGeometry.windowSash(for: win), material: .metal) {
-                sash.modelMatrix = Self.poseMatrix(center: win.hinge, yaw: win.angle(travel: 0))
-                windowMeshes.append(sash)
+        for win in windows {
+            if let sash = try uploadNode(RoomGeometry.windowSash(for: win), material: .metal) {
+                sash.setModelMatrix(Self.poseMatrix(center: win.hinge, yaw: win.angle(travel: 0)))
+                windowNodes.append(sash)
             }
-            if var pane = try uploadMesh(RoomGeometry.windowPane(for: win), material: .glass) {
-                pane.modelMatrix = Self.poseMatrix(center: win.hinge, yaw: win.angle(travel: 0))
-                windowPanes.append(pane)
+            if let pane = try uploadNode(RoomGeometry.windowPane(for: win), material: .glass) {
+                pane.setModelMatrix(Self.poseMatrix(center: win.hinge, yaw: win.angle(travel: 0)))
+                windowPaneNodes.append(pane)
             }
-            _ = index
         }
 
         if scene == .guiyuan {
-            if var handle = try uploadMesh(RoomGeometry.faucetHandle(), material: .metal) {
-                handle.modelMatrix = Self.poseMatrix(center: RoomUtilityLayout.faucetLever, yaw: 0)
-                faucetHandleMesh = handle
+            if let handle = try uploadNode(RoomGeometry.faucetHandle(), material: .metal) {
+                handle.setModelMatrix(Self.poseMatrix(center: RoomUtilityLayout.faucetLever, yaw: 0))
+                faucetHandleNode = handle
             }
         }
 
+        drawCacheDirty = true
+        shadowMapDirty = true
         resetOverviewCamera()
         if scene == .liuyuan {
             try setMachines([])
@@ -386,69 +475,88 @@ public final class MetalRoomRenderer {
             let depth = max(0, maxZ - 2.7)
             if roomScene == .guiyuan && depth != extraDepth {
                 extraDepth = depth
-                environmentMeshes.removeAll()
+                environmentNodes.removeAll()
                 for (kind, data) in RoomGeometry.environment(extraDepth: depth) {
-                    if let mesh = try uploadMesh(data, material: kind) {
-                        environmentMeshes.append(mesh)
+                    if let node = try uploadNode(data, material: kind) {
+                        environmentNodes.append(node)
                     }
                 }
             }
             if !positions.isEmpty {
                 for (kind, data) in RoomGeometry.machineBodies(slots: positions) {
-                    if let mesh = try uploadMesh(data, material: kind) {
-                        bodyMeshes.append(mesh)
+                    if let node = try uploadNode(data, material: kind) {
+                        bodyNodes.append(node)
                     }
                 }
             }
+            drawCacheDirty = true
+            shadowMapDirty = true
         }
+
+        var geometryChanged = layoutChanged
+        var shadowAffected = layoutChanged
 
         for (index, slot) in positions.enumerated() {
             let machine = next[slot.slot]
-            if doorMeshes[slot.slot] == nil {
+            if doorNodes[slot.slot] == nil {
                 let initialAngle: Float = machine?.state == .idle ? Self.openDoorAngle : 0
                 doorAngles[slot.slot] = initialAngle
-                if let door = try uploadMesh(RoomGeometry.door(for: slot), material: .steel) {
-                    doorMeshes[slot.slot] = door
+                if let door = try uploadNode(RoomGeometry.door(for: slot), material: .steel) {
+                    doorNodes[slot.slot] = door
+                    geometryChanged = true
+                    shadowAffected = true
                 }
-                if let glass = try uploadMesh(RoomGeometry.doorGlass(for: slot), material: .glass) {
-                    glassMeshes[slot.slot] = glass
+                if let glass = try uploadNode(RoomGeometry.doorGlass(for: slot), material: .glass) {
+                    glassNodes[slot.slot] = glass
+                    geometryChanged = true
                 }
                 updateDoorTransforms(slot: slot, angle: initialAngle)
             }
 
-            if !preview && (previous[slot.slot]?.state != machine?.state || statusMeshes[slot.slot] == nil) {
+            if !preview && (previous[slot.slot]?.state != machine?.state || statusNodes[slot.slot] == nil) {
                 let state = machine?.state ?? .unknown
-                statusMeshes[slot.slot] = try uploadMesh(RoomGeometry.statusRing(for: slot, state: state), material: .glow)
+                statusNodes[slot.slot] = try uploadNode(RoomGeometry.statusRing(for: slot, state: state), material: .glow)
                 updateDoorTransforms(slot: slot, angle: doorAngles[slot.slot] ?? 0)
+                geometryChanged = true
             }
 
             if let state = machine?.state, Self.contentStates.contains(state) {
-                if garmentMeshes[slot.slot] == nil {
-                    garmentMeshes[slot.slot] = try uploadMesh(RoomGeometry.garments(slotIndex: index), material: .cloth)
+                if garmentNodes[slot.slot] == nil {
+                    garmentNodes[slot.slot] = try uploadNode(RoomGeometry.garments(slotIndex: index), material: .cloth)
                     garmentAngles[slot.slot] = 0
                     updateGarmentTransform(slot: slot, angle: 0)
+                    geometryChanged = true
                 }
-            } else {
-                garmentMeshes.removeValue(forKey: slot.slot)
+            } else if garmentNodes.removeValue(forKey: slot.slot) != nil {
                 garmentAngles.removeValue(forKey: slot.slot)
+                geometryChanged = true
             }
 
             if !slot.isDryer, let state = machine?.state, Self.animatedStates.contains(state) {
-                if waterMeshes[slot.slot] == nil {
-                    waterMeshes[slot.slot] = try uploadMesh(RoomGeometry.water(for: slot), material: .paint)
+                if waterNodes[slot.slot] == nil {
+                    waterNodes[slot.slot] = try uploadNode(RoomGeometry.water(for: slot), material: .paint)
+                    geometryChanged = true
                 }
-            } else {
-                waterMeshes.removeValue(forKey: slot.slot)
+            } else if waterNodes.removeValue(forKey: slot.slot) != nil {
+                geometryChanged = true
             }
 
             if previous[slot.slot]?.queueCount != machine?.queueCount || layoutChanged {
-                bucketMeshes.removeValue(forKey: slot.slot)
+                let hadBucket = bucketNodes.removeValue(forKey: slot.slot) != nil
                 let count = machine?.queueCount ?? 0
                 if count > 0 {
-                    bucketMeshes[slot.slot] = try uploadMesh(RoomGeometry.queueBuckets(for: slot, count: count), material: .paint)
+                    bucketNodes[slot.slot] = try uploadNode(RoomGeometry.queueBuckets(for: slot, count: count), material: .paint)
+                    geometryChanged = true
+                    shadowAffected = true
+                } else if hadBucket {
+                    geometryChanged = true
+                    shadowAffected = true
                 }
             }
         }
+
+        if geometryChanged { drawCacheDirty = true }
+        if shadowAffected { shadowMapDirty = true }
     }
 
     public func resetOverviewCamera() {
@@ -584,8 +692,10 @@ public final class MetalRoomRenderer {
             if angle != current {
                 doorAngles[slot.slot] = angle
                 updateDoorTransforms(slot: slot, angle: angle)
+                shadowMapDirty = true
             }
 
+            // Internal drum garments rotate inside opaque cabinets; no shadow map rebuild needed.
             if motionEnabled, let state = machines[slot.slot]?.state, Self.animatedStates.contains(state) {
                 let speed = 0.85 + Double(index % 3) * 0.18
                 let nextAngle = Float((Double(garmentAngles[slot.slot] ?? 0) + dt * speed).truncatingRemainder(dividingBy: .pi * 2))
@@ -602,13 +712,27 @@ public final class MetalRoomRenderer {
         updateCamera(elapsed: 0, motionEnabled: false)
     }
 
+    /// Encodes shadow (only when `shadowMapDirty`) and main pass using a non-blocking 3-frame semaphore.
+    /// Returns `false` when 3 GPU frames are already in flight (signaling backpressure without stalling main thread).
+    @discardableResult
     public func encodeAndCommit(
         renderPassDescriptor: MTLRenderPassDescriptor,
         drawable: MTLDrawable?,
         viewportSize: (width: Int, height: Int),
         onGPUComplete: (@Sendable (TimeInterval) -> Void)? = nil
-    ) throws {
-        guard !disposed else { return }
+    ) throws -> Bool {
+        guard !disposed else { return false }
+        guard inFlightSemaphore.wait(timeout: .now()) == .success else {
+            rejectedFrames &+= 1
+            return false
+        }
+        var committed = false
+        defer {
+            if !committed {
+                inFlightSemaphore.signal()
+            }
+        }
+
         if viewportSize.width != viewportWidth || viewportSize.height != viewportHeight {
             updateViewport(width: viewportSize.width, height: viewportSize.height)
         }
@@ -621,111 +745,32 @@ public final class MetalRoomRenderer {
         }
         commandBuffer.label = "WeShirt.RoomFrame"
 
-        let frameUniforms = makeFrameUniforms()
+        rebuildDrawCachesIfNeeded()
+        var frameCopy = makeFrameUniforms()
 
-        // Pass 1: Directional shadow depth pass
-        let shadowPass = MTLRenderPassDescriptor()
-        shadowPass.depthAttachment.texture = shadowTex
-        shadowPass.depthAttachment.loadAction = .clear
-        shadowPass.depthAttachment.storeAction = .store
-        shadowPass.depthAttachment.clearDepth = 1.0
-
-        guard let shadowEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: shadowPass) else {
-            throw MetalRoomError.encoderUnavailable
-        }
-        shadowEncoder.label = "WeShirt.ShadowPass"
-        shadowEncoder.setRenderPipelineState(shadowPipeline)
-        shadowEncoder.setDepthStencilState(depthWriteState)
-        shadowEncoder.setFrontFacing(.counterClockwise)
-        shadowEncoder.setCullMode(.back)
-        shadowEncoder.setDepthBias(1.5, slopeScale: 2.0, clamp: 0.01)
-
-        var frameCopy = frameUniforms
-        shadowEncoder.setVertexBytes(&frameCopy, length: MemoryLayout<RoomFrameUniforms>.stride, index: 1)
-
-        let opaqueBatches = allOpaqueMeshes()
-        for mesh in opaqueBatches where mesh.material.castsShadow {
-            var draw = makeDrawUniforms(for: mesh)
-            shadowEncoder.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
-            shadowEncoder.setVertexBytes(&draw, length: MemoryLayout<RoomDrawUniforms>.stride, index: 2)
-            shadowEncoder.drawIndexedPrimitives(
-                type: .triangle,
-                indexCount: mesh.indexCount,
-                indexType: .uint32,
-                indexBuffer: mesh.indexBuffer,
-                indexBufferOffset: 0
-            )
-        }
-        shadowEncoder.endEncoding()
-
-        // Pass 2: Main color pass (opaque PBR + drum + unlit glow, then transparent double-sided glass last)
-        renderPassDescriptor.colorAttachments[0].clearColor = MTLClearColor(red: 0.039, green: 0.067, blue: 0.098, alpha: 1.0)
-        renderPassDescriptor.colorAttachments[0].loadAction = .clear
-        renderPassDescriptor.depthAttachment.clearDepth = 1.0
-        renderPassDescriptor.depthAttachment.loadAction = .clear
-
-        guard let mainEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
-            throw MetalRoomError.encoderUnavailable
-        }
-        mainEncoder.label = "WeShirt.MainPass"
-        mainEncoder.setFrontFacing(.counterClockwise)
-        mainEncoder.setVertexBytes(&frameCopy, length: MemoryLayout<RoomFrameUniforms>.stride, index: 1)
-        mainEncoder.setFragmentBytes(&frameCopy, length: MemoryLayout<RoomFrameUniforms>.stride, index: 0)
-        mainEncoder.setFragmentTexture(shadowTex, index: 0)
-        mainEncoder.setFragmentSamplerState(shadowSampler, index: 0)
-
-        // Opaque meshes with backface culling & depth write
-        mainEncoder.setDepthStencilState(depthWriteState)
-        mainEncoder.setCullMode(.back)
-        for mesh in opaqueBatches {
-            switch mesh.material {
-            case .drum:
-                mainEncoder.setRenderPipelineState(drumPipeline)
-            case .glow:
-                mainEncoder.setRenderPipelineState(lightsPipeline)
-            default:
-                mainEncoder.setRenderPipelineState(surfacesPipeline)
-            }
-            var draw = makeDrawUniforms(for: mesh)
-            mainEncoder.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
-            mainEncoder.setVertexBytes(&draw, length: MemoryLayout<RoomDrawUniforms>.stride, index: 2)
-            mainEncoder.setFragmentBytes(&draw, length: MemoryLayout<RoomDrawUniforms>.stride, index: 1)
-            mainEncoder.drawIndexedPrimitives(
-                type: .triangle,
-                indexCount: mesh.indexCount,
-                indexType: .uint32,
-                indexBuffer: mesh.indexBuffer,
-                indexBufferOffset: 0
-            )
+        // Pass 1: Dirty-tracked directional shadow depth pass (skipped during pure orbit/zoom/tumbling).
+        if shadowMapDirty {
+            try encodeShadowPass(commandBuffer: commandBuffer, shadowTex: shadowTex, frameUniforms: &frameCopy)
+            shadowMapDirty = false
+            shadowPassCount &+= 1
         }
 
-        // Transparent porthole & window glass last: depthWrite = false, double-sided (MTLCullMode.none)
-        let glassBatches = allGlassMeshes()
-        if !glassBatches.isEmpty {
-            mainEncoder.setRenderPipelineState(glassPipeline)
-            mainEncoder.setDepthStencilState(depthReadOnlyState)
-            mainEncoder.setCullMode(.none)
-            for mesh in glassBatches {
-                var draw = makeDrawUniforms(for: mesh)
-                mainEncoder.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
-                mainEncoder.setVertexBytes(&draw, length: MemoryLayout<RoomDrawUniforms>.stride, index: 2)
-                mainEncoder.drawIndexedPrimitives(
-                    type: .triangle,
-                    indexCount: mesh.indexCount,
-                    indexType: .uint32,
-                    indexBuffer: mesh.indexBuffer,
-                    indexBufferOffset: 0
-                )
-            }
-        }
-        mainEncoder.endEncoding()
+        // Pass 2: Main color pass (grouped by pipeline: surfaces -> drum -> glow -> glass).
+        try encodeMainPass(
+            commandBuffer: commandBuffer,
+            renderPassDescriptor: renderPassDescriptor,
+            shadowTex: shadowTex,
+            frameUniforms: &frameCopy
+        )
 
         if let drawable {
             commandBuffer.present(drawable)
         }
 
         let timingBox = self.gpuTimingBox
+        let sem = self.inFlightSemaphore
         commandBuffer.addCompletedHandler { cb in
+            sem.signal()
             let gpuDuration = cb.gpuEndTime - cb.gpuStartTime
             if gpuDuration > 0 {
                 timingBox.store(gpuDuration)
@@ -733,7 +778,9 @@ public final class MetalRoomRenderer {
             }
         }
         commandBuffer.commit()
+        committed = true
         renderedFrames &+= 1
+        return true
     }
 
     /// Renders an offscreen BGRA8 snapshot synchronously on the real Metal GPU (used in tests & visual checks).
@@ -761,7 +808,14 @@ public final class MetalRoomRenderer {
         }
         updateViewport(width: width, height: height)
         try stepAnimations(deltaSeconds: 0, touching: false, motionEnabled: false)
+        return try renderCurrentStateOffscreen(width: width, height: height)
+    }
 
+    /// Renders the renderer's current camera/scene state synchronously offscreen without resetting scene/camera.
+    public func renderCurrentStateOffscreen(width: Int = 320, height: Int = 480) throws -> [UInt8] {
+        if width != viewportWidth || height != viewportHeight {
+            updateViewport(width: width, height: height)
+        }
         let resolveDesc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: colorPixelFormat,
             width: width,
@@ -816,83 +870,31 @@ public final class MetalRoomRenderer {
         pass.depthAttachment.texture = depthTex
         pass.depthAttachment.storeAction = .dontCare
 
-        // Encode synchronously via a dedicated command buffer wait.
         guard let shadowTex = shadowTexture,
               let commandBuffer = commandQueue.makeCommandBuffer() else {
             throw MetalRoomError.commandBufferUnavailable
         }
-        let frameUniforms = makeFrameUniforms()
-        var frameCopy = frameUniforms
+        rebuildDrawCachesIfNeeded()
+        var frameCopy = makeFrameUniforms()
 
-        let shadowPass = MTLRenderPassDescriptor()
-        shadowPass.depthAttachment.texture = shadowTex
-        shadowPass.depthAttachment.loadAction = .clear
-        shadowPass.depthAttachment.storeAction = .store
-        shadowPass.depthAttachment.clearDepth = 1.0
-        guard let sEnc = commandBuffer.makeRenderCommandEncoder(descriptor: shadowPass) else {
-            throw MetalRoomError.encoderUnavailable
+        if shadowMapDirty {
+            try encodeShadowPass(commandBuffer: commandBuffer, shadowTex: shadowTex, frameUniforms: &frameCopy)
+            shadowMapDirty = false
+            shadowPassCount &+= 1
         }
-        sEnc.setRenderPipelineState(shadowPipeline)
-        sEnc.setDepthStencilState(depthWriteState)
-        sEnc.setFrontFacing(.counterClockwise)
-        sEnc.setCullMode(.back)
-        sEnc.setDepthBias(1.5, slopeScale: 2.0, clamp: 0.01)
-        sEnc.setVertexBytes(&frameCopy, length: MemoryLayout<RoomFrameUniforms>.stride, index: 1)
-        let opaqueBatches = allOpaqueMeshes()
-        for mesh in opaqueBatches where mesh.material.castsShadow {
-            var draw = makeDrawUniforms(for: mesh)
-            sEnc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
-            sEnc.setVertexBytes(&draw, length: MemoryLayout<RoomDrawUniforms>.stride, index: 2)
-            sEnc.drawIndexedPrimitives(type: .triangle, indexCount: mesh.indexCount, indexType: .uint32, indexBuffer: mesh.indexBuffer, indexBufferOffset: 0)
-        }
-        sEnc.endEncoding()
+        try encodeMainPass(
+            commandBuffer: commandBuffer,
+            renderPassDescriptor: pass,
+            shadowTex: shadowTex,
+            frameUniforms: &frameCopy
+        )
 
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.039, green: 0.067, blue: 0.098, alpha: 1.0)
-        pass.colorAttachments[0].loadAction = .clear
-        pass.depthAttachment.clearDepth = 1.0
-        pass.depthAttachment.loadAction = .clear
-        guard let mEnc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
-            throw MetalRoomError.encoderUnavailable
-        }
-        mEnc.setFrontFacing(.counterClockwise)
-        mEnc.setVertexBytes(&frameCopy, length: MemoryLayout<RoomFrameUniforms>.stride, index: 1)
-        mEnc.setFragmentBytes(&frameCopy, length: MemoryLayout<RoomFrameUniforms>.stride, index: 0)
-        mEnc.setFragmentTexture(shadowTex, index: 0)
-        mEnc.setFragmentSamplerState(shadowSampler, index: 0)
-        mEnc.setDepthStencilState(depthWriteState)
-        mEnc.setCullMode(.back)
-        for mesh in opaqueBatches {
-            switch mesh.material {
-            case .drum: mEnc.setRenderPipelineState(drumPipeline)
-            case .glow: mEnc.setRenderPipelineState(lightsPipeline)
-            default: mEnc.setRenderPipelineState(surfacesPipeline)
-            }
-            var draw = makeDrawUniforms(for: mesh)
-            mEnc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
-            mEnc.setVertexBytes(&draw, length: MemoryLayout<RoomDrawUniforms>.stride, index: 2)
-            mEnc.setFragmentBytes(&draw, length: MemoryLayout<RoomDrawUniforms>.stride, index: 1)
-            mEnc.drawIndexedPrimitives(type: .triangle, indexCount: mesh.indexCount, indexType: .uint32, indexBuffer: mesh.indexBuffer, indexBufferOffset: 0)
-        }
-        let glassBatches = allGlassMeshes()
-        if !glassBatches.isEmpty {
-            mEnc.setRenderPipelineState(glassPipeline)
-            mEnc.setDepthStencilState(depthReadOnlyState)
-            mEnc.setCullMode(.none)
-            for mesh in glassBatches {
-                var draw = makeDrawUniforms(for: mesh)
-                mEnc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
-                mEnc.setVertexBytes(&draw, length: MemoryLayout<RoomDrawUniforms>.stride, index: 2)
-                mEnc.drawIndexedPrimitives(type: .triangle, indexCount: mesh.indexCount, indexType: .uint32, indexBuffer: mesh.indexBuffer, indexBufferOffset: 0)
-            }
-        }
-        mEnc.endEncoding()
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
         renderedFrames &+= 1
 
         var bgra = [UInt8](repeating: 0, count: width * height * 4)
         resolveTex.getBytes(&bgra, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
-        // Convert BGRA -> RGBA for consistent inspection
         for i in stride(from: 0, to: bgra.count, by: 4) {
             bgra.swapAt(i, i + 2)
         }
@@ -903,53 +905,218 @@ public final class MetalRoomRenderer {
         guard !disposed else { return }
         disposed = true
         clearMachineMeshes()
-        environmentMeshes.removeAll()
-        windowMeshes.removeAll()
-        windowPanes.removeAll()
-        faucetHandleMesh = nil
-        faucetWaterMesh = nil
-        faucetSplashMesh = nil
+        environmentNodes.removeAll()
+        windowNodes.removeAll()
+        windowPaneNodes.removeAll()
+        faucetHandleNode = nil
+        faucetWaterNode = nil
+        faucetSplashNode = nil
+        cachedShadowCasters.removeAll()
+        cachedSurfaceNodes.removeAll()
+        cachedDrumNodes.removeAll()
+        cachedGlowNodes.removeAll()
+        cachedGlassNodes.removeAll()
         shadowTexture = nil
+    }
+
+    // MARK: - Pass Encoders
+
+    private func encodeShadowPass(
+        commandBuffer: MTLCommandBuffer,
+        shadowTex: MTLTexture,
+        frameUniforms: inout RoomFrameUniforms
+    ) throws {
+        let shadowPass = MTLRenderPassDescriptor()
+        shadowPass.depthAttachment.texture = shadowTex
+        shadowPass.depthAttachment.loadAction = .clear
+        shadowPass.depthAttachment.storeAction = .store
+        shadowPass.depthAttachment.clearDepth = 1.0
+
+        guard let shadowEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: shadowPass) else {
+            throw MetalRoomError.encoderUnavailable
+        }
+        shadowEncoder.label = "WeShirt.ShadowPass"
+        shadowEncoder.setRenderPipelineState(shadowPipeline)
+        shadowEncoder.setDepthStencilState(depthWriteState)
+        shadowEncoder.setFrontFacing(.counterClockwise)
+        shadowEncoder.setCullMode(.back)
+        shadowEncoder.setDepthBias(2.0, slopeScale: 2.5, clamp: 0.015)
+        shadowEncoder.setVertexBytes(&frameUniforms, length: MemoryLayout<RoomFrameUniforms>.stride, index: 1)
+
+        let drawStride = MemoryLayout<RoomDrawUniforms>.stride
+        for node in cachedShadowCasters {
+            shadowEncoder.setVertexBuffer(node.vertexBuffer, offset: 0, index: 0)
+            shadowEncoder.setVertexBytes(&node.drawUniforms, length: drawStride, index: 2)
+            shadowEncoder.drawIndexedPrimitives(
+                type: .triangle,
+                indexCount: node.indexCount,
+                indexType: .uint32,
+                indexBuffer: node.indexBuffer,
+                indexBufferOffset: 0
+            )
+        }
+        shadowEncoder.endEncoding()
+    }
+
+    private func encodeMainPass(
+        commandBuffer: MTLCommandBuffer,
+        renderPassDescriptor: MTLRenderPassDescriptor,
+        shadowTex: MTLTexture,
+        frameUniforms: inout RoomFrameUniforms
+    ) throws {
+        renderPassDescriptor.colorAttachments[0].clearColor = MTLClearColor(red: 0.039, green: 0.067, blue: 0.098, alpha: 1.0)
+        renderPassDescriptor.colorAttachments[0].loadAction = .clear
+        renderPassDescriptor.depthAttachment.clearDepth = 1.0
+        renderPassDescriptor.depthAttachment.loadAction = .clear
+
+        guard let mainEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
+            throw MetalRoomError.encoderUnavailable
+        }
+        mainEncoder.label = "WeShirt.MainPass"
+        mainEncoder.setFrontFacing(.counterClockwise)
+        mainEncoder.setVertexBytes(&frameUniforms, length: MemoryLayout<RoomFrameUniforms>.stride, index: 1)
+
+        let drawStride = MemoryLayout<RoomDrawUniforms>.stride
+
+        // Opaque passes with backface culling & depth write, grouped strictly by pipeline state.
+        mainEncoder.setDepthStencilState(depthWriteState)
+        mainEncoder.setCullMode(.back)
+
+        // 1. PBR surfaces (`room_surfaces_fragment`: uses fragment buffer 0, buffer 1, texture 0, sampler 0).
+        if !cachedSurfaceNodes.isEmpty {
+            mainEncoder.setRenderPipelineState(surfacesPipeline)
+            mainEncoder.setFragmentBytes(&frameUniforms, length: MemoryLayout<RoomFrameUniforms>.stride, index: 0)
+            mainEncoder.setFragmentTexture(shadowTex, index: 0)
+            mainEncoder.setFragmentSamplerState(shadowSampler, index: 0)
+            for node in cachedSurfaceNodes {
+                mainEncoder.setVertexBuffer(node.vertexBuffer, offset: 0, index: 0)
+                mainEncoder.setVertexBytes(&node.drawUniforms, length: drawStride, index: 2)
+                mainEncoder.setFragmentBytes(&node.drawUniforms, length: drawStride, index: 1)
+                mainEncoder.drawIndexedPrimitives(
+                    type: .triangle,
+                    indexCount: node.indexCount,
+                    indexType: .uint32,
+                    indexBuffer: node.indexBuffer,
+                    indexBufferOffset: 0
+                )
+            }
+        }
+
+        // 2. Perforated stainless drum (`room_drum_fragment`: uses fragment buffer 0, texture 0, sampler 0; NO buffer 1).
+        if !cachedDrumNodes.isEmpty {
+            mainEncoder.setRenderPipelineState(drumPipeline)
+            if cachedSurfaceNodes.isEmpty {
+                mainEncoder.setFragmentBytes(&frameUniforms, length: MemoryLayout<RoomFrameUniforms>.stride, index: 0)
+                mainEncoder.setFragmentTexture(shadowTex, index: 0)
+                mainEncoder.setFragmentSamplerState(shadowSampler, index: 0)
+            }
+            for node in cachedDrumNodes {
+                mainEncoder.setVertexBuffer(node.vertexBuffer, offset: 0, index: 0)
+                mainEncoder.setVertexBytes(&node.drawUniforms, length: drawStride, index: 2)
+                mainEncoder.drawIndexedPrimitives(
+                    type: .triangle,
+                    indexCount: node.indexCount,
+                    indexType: .uint32,
+                    indexBuffer: node.indexBuffer,
+                    indexBufferOffset: 0
+                )
+            }
+        }
+
+        // 3. Unlit status rings & lamps (`room_lights_fragment`: no fragment buffers bound -> zero MTL debug warnings).
+        if !cachedGlowNodes.isEmpty {
+            mainEncoder.setRenderPipelineState(lightsPipeline)
+            for node in cachedGlowNodes {
+                mainEncoder.setVertexBuffer(node.vertexBuffer, offset: 0, index: 0)
+                mainEncoder.setVertexBytes(&node.drawUniforms, length: drawStride, index: 2)
+                mainEncoder.drawIndexedPrimitives(
+                    type: .triangle,
+                    indexCount: node.indexCount,
+                    indexType: .uint32,
+                    indexBuffer: node.indexBuffer,
+                    indexBufferOffset: 0
+                )
+            }
+        }
+
+        // 4. Transparent double-sided porthole & window glass last (`depthWrite = false`, `cullMode = .none`).
+        if !cachedGlassNodes.isEmpty {
+            mainEncoder.setRenderPipelineState(glassPipeline)
+            mainEncoder.setDepthStencilState(depthReadOnlyState)
+            mainEncoder.setCullMode(.none)
+            for node in cachedGlassNodes {
+                mainEncoder.setVertexBuffer(node.vertexBuffer, offset: 0, index: 0)
+                mainEncoder.setVertexBytes(&node.drawUniforms, length: drawStride, index: 2)
+                mainEncoder.drawIndexedPrimitives(
+                    type: .triangle,
+                    indexCount: node.indexCount,
+                    indexType: .uint32,
+                    indexBuffer: node.indexBuffer,
+                    indexBufferOffset: 0
+                )
+            }
+        }
+
+        mainEncoder.endEncoding()
     }
 
     // MARK: - Private helpers
 
     private func clearMachineMeshes() {
-        bodyMeshes.removeAll()
-        statusMeshes.removeAll()
-        garmentMeshes.removeAll()
+        bodyNodes.removeAll()
+        statusNodes.removeAll()
+        garmentNodes.removeAll()
         garmentAngles.removeAll()
-        doorMeshes.removeAll()
-        glassMeshes.removeAll()
+        doorNodes.removeAll()
+        glassNodes.removeAll()
         doorAngles.removeAll()
-        waterMeshes.removeAll()
-        bucketMeshes.removeAll()
+        waterNodes.removeAll()
+        bucketNodes.removeAll()
+        drawCacheDirty = true
     }
 
-    private func allOpaqueMeshes() -> [MetalMeshResource] {
-        var list: [MetalMeshResource] = []
-        list.reserveCapacity(totalMeshCount)
-        list.append(contentsOf: environmentMeshes)
-        list.append(contentsOf: bodyMeshes)
-        list.append(contentsOf: doorMeshes.values)
-        list.append(contentsOf: garmentMeshes.values)
-        list.append(contentsOf: waterMeshes.values)
-        list.append(contentsOf: bucketMeshes.values)
-        list.append(contentsOf: windowMeshes)
-        if let h = faucetHandleMesh { list.append(h) }
-        if let w = faucetWaterMesh { list.append(w) }
-        if let s = faucetSplashMesh { list.append(s) }
-        list.append(contentsOf: statusMeshes.values)
-        return list
+    private func rebuildDrawCachesIfNeeded() {
+        guard drawCacheDirty else { return }
+        drawCacheDirty = false
+
+        cachedShadowCasters.removeAll(keepingCapacity: true)
+        cachedSurfaceNodes.removeAll(keepingCapacity: true)
+        cachedDrumNodes.removeAll(keepingCapacity: true)
+        cachedGlowNodes.removeAll(keepingCapacity: true)
+        cachedGlassNodes.removeAll(keepingCapacity: true)
+
+        func classify(_ node: DrawNode) {
+            if node.material.castsShadow {
+                cachedShadowCasters.append(node)
+            }
+            switch node.material {
+            case .drum:
+                cachedDrumNodes.append(node)
+            case .glow:
+                cachedGlowNodes.append(node)
+            case .glass:
+                cachedGlassNodes.append(node)
+            default:
+                cachedSurfaceNodes.append(node)
+            }
+        }
+
+        for n in environmentNodes { classify(n) }
+        for n in bodyNodes { classify(n) }
+        for n in doorNodes.values { classify(n) }
+        for n in garmentNodes.values { classify(n) }
+        for n in waterNodes.values { classify(n) }
+        for n in bucketNodes.values { classify(n) }
+        for n in windowNodes { classify(n) }
+        if let h = faucetHandleNode { classify(h) }
+        if let w = faucetWaterNode { classify(w) }
+        if let s = faucetSplashNode { classify(s) }
+        for n in statusNodes.values { classify(n) }
+        for n in glassNodes.values { classify(n) }
+        for n in windowPaneNodes { classify(n) }
     }
 
-    private func allGlassMeshes() -> [MetalMeshResource] {
-        var list = Array(glassMeshes.values)
-        list.append(contentsOf: windowPanes)
-        return list
-    }
-
-    private func uploadMesh(_ data: MeshData, material: RoomMaterialKind) throws -> MetalMeshResource? {
+    private func uploadNode(_ data: MeshData, material: RoomMaterialKind) throws -> DrawNode? {
         guard data.vertexCount > 0 && !data.indices.isEmpty else { return nil }
         var vertices: [RoomVertex] = []
         vertices.reserveCapacity(data.vertexCount)
@@ -970,12 +1137,14 @@ public final class MetalRoomRenderer {
               let ib = device.makeBuffer(bytes: data.indices, length: ibSize, options: .storageModeShared) else {
             throw MetalRoomError.bufferAllocationFailed("material=\(material.rawValue)")
         }
-        return MetalMeshResource(
+        return DrawNode(
             vertexBuffer: vb,
             indexBuffer: ib,
             indexCount: data.indices.count,
             vertexCount: data.vertexCount,
-            material: material
+            material: material,
+            roomHalfWidth: roomHalfWidth,
+            roomRearZ: roomRearZ
         )
     }
 
@@ -983,9 +1152,9 @@ public final class MetalRoomRenderer {
         let radius = slot.portholeRadius
         let hinge = slot.point(-radius * 0.95, 0.53, 0.365)
         let matrix = Self.poseMatrix(center: hinge, yaw: slot.yaw + angle)
-        doorMeshes[slot.slot]?.modelMatrix = matrix
-        glassMeshes[slot.slot]?.modelMatrix = matrix
-        statusMeshes[slot.slot]?.modelMatrix = matrix
+        doorNodes[slot.slot]?.setModelMatrix(matrix)
+        glassNodes[slot.slot]?.setModelMatrix(matrix)
+        statusNodes[slot.slot]?.setModelMatrix(matrix)
     }
 
     private func updateGarmentTransform(slot: RoomSlot, angle: Float) {
@@ -1000,7 +1169,7 @@ public final class MetalRoomRenderer {
         let col1 = SIMD4<Float>(-cy * sa * scale, ca * scale, sy * sa * scale, 0)
         let col2 = SIMD4<Float>(sy * scale, 0, cy * scale, 0)
         let col3 = SIMD4<Float>(Float(center.x), Float(center.y), Float(center.z), 1)
-        garmentMeshes[slot.slot]?.modelMatrix = simd_float4x4(col0, col1, col2, col3)
+        garmentNodes[slot.slot]?.setModelMatrix(simd_float4x4(col0, col1, col2, col3))
     }
 
     private func updateWindowTransform(index: Int) {
@@ -1009,35 +1178,41 @@ public final class MetalRoomRenderer {
         windowTravel[index] = travel
         let win = windows[index]
         let matrix = Self.poseMatrix(center: win.hinge, yaw: win.angle(travel: travel))
-        if index < windowMeshes.count { windowMeshes[index].modelMatrix = matrix }
-        if index < windowPanes.count { windowPanes[index].modelMatrix = matrix }
+        if index < windowNodes.count { windowNodes[index].setModelMatrix(matrix) }
+        if index < windowPaneNodes.count { windowPaneNodes[index].setModelMatrix(matrix) }
+        shadowMapDirty = true
     }
 
     private func updateFaucetMeshes() throws {
         let opening = faucetMotion.position
-        faucetHandleMesh?.modelMatrix = Self.poseMatrix(center: RoomUtilityLayout.faucetLever, yaw: opening * -1.28)
+        faucetHandleNode?.setModelMatrix(Self.poseMatrix(center: RoomUtilityLayout.faucetLever, yaw: opening * -1.28))
         let flow = min(max((opening - 0.12) / 0.88, 0), 1)
         if flow > 0.005 {
-            if faucetWaterMesh == nil {
-                faucetWaterMesh = try uploadMesh(RoomGeometry.faucetWater(), material: .paint)
+            if faucetWaterNode == nil {
+                faucetWaterNode = try uploadNode(RoomGeometry.faucetWater(), material: .paint)
+                drawCacheDirty = true
             }
-            faucetWaterMesh?.modelMatrix = Self.poseMatrix(
+            faucetWaterNode?.setModelMatrix(Self.poseMatrix(
                 center: RoomUtilityLayout.faucetSpout, yaw: 0,
                 verticalScale: flow, horizontalScale: 0.16 + 0.84 * flow
-            )
-        } else {
-            faucetWaterMesh = nil
+            ))
+        } else if faucetWaterNode != nil {
+            faucetWaterNode = nil
+            drawCacheDirty = true
         }
         let splash = min(max((flow - 0.92) / 0.08, 0), 1)
         if splash > 0.005 {
-            if faucetSplashMesh == nil {
-                faucetSplashMesh = try uploadMesh(RoomGeometry.faucetSplash(), material: .paint)
+            if faucetSplashNode == nil {
+                faucetSplashNode = try uploadNode(RoomGeometry.faucetSplash(), material: .paint)
+                drawCacheDirty = true
             }
             let floor = SIMD3<Double>(RoomUtilityLayout.faucetSpout.x, 0, RoomUtilityLayout.faucetSpout.z)
-            faucetSplashMesh?.modelMatrix = Self.poseMatrix(center: floor, yaw: 0, verticalScale: 1, horizontalScale: splash)
-        } else {
-            faucetSplashMesh = nil
+            faucetSplashNode?.setModelMatrix(Self.poseMatrix(center: floor, yaw: 0, verticalScale: 1, horizontalScale: splash))
+        } else if faucetSplashNode != nil {
+            faucetSplashNode = nil
+            drawCacheDirty = true
         }
+        shadowMapDirty = true
     }
 
     private func adoptCameraPose(_ pose: RoomCameraPose) {
@@ -1100,43 +1275,16 @@ public final class MetalRoomRenderer {
             target: SIMD3<Float>(Float(target.x), Float(target.y), Float(target.z)),
             up: SIMD3<Float>(0, 1, 0)
         )
-        let lightDir = simd_normalize(SIMD3<Float>(-0.35, -1.0, -0.4))
-        let lightCenter = SIMD3<Float>(0, 0.9, 1.0)
-        let lightEye = lightCenter - lightDir * 7.5
-        let lightView = Self.lookAtMatrix(eye: lightEye, target: lightCenter, up: SIMD3<Float>(0, 1, 0))
-        let lightProj = Self.orthographicMatrix(left: -4.2, right: 4.2, bottom: -4.5, top: 4.5, near: 0.5, far: 16.0)
 
         var u = RoomFrameUniforms()
         u.viewProjection = proj * view
-        u.lightViewProjection = lightProj * lightView
+        u.lightViewProjection = Self.cachedLightViewProjection
         u.cameraPosition = SIMD3<Float>(Float(eye.x), Float(eye.y), Float(eye.z))
-        u.exposure = 1.15
-        u.lightDirection = lightDir
-        u.shadowBias = 0.0025
-        u.lightColor = SIMD3<Float>(2.4, 2.30, 2.11)
-        u.ambientStrength = 0.58
-        return u
-    }
-
-    private func makeDrawUniforms(for mesh: MetalMeshResource) -> RoomDrawUniforms {
-        var u = RoomDrawUniforms()
-        u.modelMatrix = mesh.modelMatrix
-        let upper = simd_float3x3(
-            SIMD3(mesh.modelMatrix.columns.0.x, mesh.modelMatrix.columns.0.y, mesh.modelMatrix.columns.0.z),
-            SIMD3(mesh.modelMatrix.columns.1.x, mesh.modelMatrix.columns.1.y, mesh.modelMatrix.columns.1.z),
-            SIMD3(mesh.modelMatrix.columns.2.x, mesh.modelMatrix.columns.2.y, mesh.modelMatrix.columns.2.z)
-        )
-        let invT = upper.inverse.transpose
-        u.normalMatrix = simd_float4x4(
-            SIMD4(invT.columns.0, 0),
-            SIMD4(invT.columns.1, 0),
-            SIMD4(invT.columns.2, 0),
-            SIMD4(0, 0, 0, 1)
-        )
-        u.roughness = mesh.material.roughness
-        u.metallic = mesh.material.metallic
-        u.padding0 = 0
-        u.padding1 = 0
+        u.exposure = 1.04
+        u.lightDirection = Self.lightDirectionNormalized
+        u.shadowBias = 0.0032
+        u.lightColor = SIMD3<Float>(2.05, 1.99, 1.88)
+        u.ambientStrength = 0.62
         return u
     }
 

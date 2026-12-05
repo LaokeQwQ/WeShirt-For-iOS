@@ -85,7 +85,7 @@ public enum JSONValue: Equatable, Hashable, Sendable, Codable {
     }
 }
 
-/// Thread-safe ISO-8601 date parser/formatter supporting optional fractional seconds.
+/// Thread-safe ISO-8601 date parser/formatter supporting optional fractional seconds and timezone offsets.
 public enum WeShirtDateCoding {
     public static func parseISO8601(_ raw: String?) -> Date? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
@@ -96,7 +96,17 @@ public enum WeShirtDateCoding {
             return parsed
         }
         let standard = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
-        return try? standard.parse(raw)
+        if let parsed = try? standard.parse(raw) {
+            return parsed
+        }
+        let formatterFractional = ISO8601DateFormatter()
+        formatterFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let parsed = formatterFractional.date(from: raw) {
+            return parsed
+        }
+        let formatterPlain = ISO8601DateFormatter()
+        formatterPlain.formatOptions = [.withInternetDateTime]
+        return formatterPlain.date(from: raw)
     }
 
     public static func formatISO8601(_ date: Date) -> String {
@@ -134,5 +144,32 @@ public enum WeShirtDateCoding {
             try container.encode(formatISO8601(date))
         }
         return encoder
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decodeFlexibleStringIfPresent(forKey key: K) -> String? {
+        if let str = try? decodeIfPresent(String.self, forKey: key) {
+            return str
+        }
+        if let num = try? decodeIfPresent(Int.self, forKey: key) {
+            return String(num)
+        }
+        return nil
+    }
+
+    func decodeFlexibleDateIfPresent(forKey key: K) -> Date? {
+        if let date = try? decodeIfPresent(Date.self, forKey: key) {
+            return date
+        }
+        if let raw = try? decodeIfPresent(String.self, forKey: key) {
+            return WeShirtDateCoding.parseISO8601(raw)
+        }
+        if let num = try? decodeIfPresent(Double.self, forKey: key) {
+            return num > 10_000_000_000
+                ? Date(timeIntervalSince1970: num / 1000.0)
+                : Date(timeIntervalSince1970: num)
+        }
+        return nil
     }
 }

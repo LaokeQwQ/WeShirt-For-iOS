@@ -5,18 +5,26 @@ import QuartzCore
 import WeShirtRoomCore
 
 /// Native iOS MTKView + CADisplayLink host for `MetalRoomRenderer`.
-/// Pauses CADisplayLink completely when idle or backgrounded (true 0 FPS) and feeds real
-/// `MTLCommandBuffer` GPU timings into `AdaptiveFrameController`.
+/// Implements standard `MTKViewDelegate` (`autoResizeDrawable = false`, `isPaused = true`, `enableSetNeedsDisplay = false`)
+/// so `MTKView` cleanly cycles `_currentDrawable`, paints the initial frame synchronously on first valid layout,
+/// pauses `CADisplayLink` completely when idle/backgrounded (true 0 FPS), and feeds real `MTLCommandBuffer` GPU timings
+/// + backpressure into `AdaptiveFrameController`.
 @MainActor
-public final class LaundryRoomMetalView: UIView, RoomRendererProtocol {
+public final class LaundryRoomMetalView: UIView, RoomRendererProtocol, MTKViewDelegate {
     public var onSelectMachine: ((String) -> Void)?
     public var onSelectFacility: ((RoomFacilityKind) -> Void)?
     public var onQualityDowngradeToast: ((String) -> Void)?
-    public var onFatalRenderFailure: ((String) -> Void)?
+    public var onFatalRenderFailure: ((String) -> Void)? {
+        didSet {
+            if let existing = failureEvent {
+                onFatalRenderFailure?(existing)
+            }
+        }
+    }
 
     public var qualityState: QualityState { controller.state() }
     public var renderStatistics: RoomRenderStatistics {
-        renderer?.statistics(surfaceReady: mtkView.currentDrawable != nil || hasDrawnOnce, failureEvent: failureEvent)
+        renderer?.statistics(surfaceReady: hasDrawnOnce, failureEvent: failureEvent)
             ?? RoomRenderStatistics(failureEvent: failureEvent, disposed: isDisposed)
     }
 
@@ -26,8 +34,11 @@ public final class LaundryRoomMetalView: UIView, RoomRendererProtocol {
     private nonisolated(unsafe) var displayLink: CADisplayLink?
     private var lastFrameTimestamp: CFTimeInterval = 0
     private var nextAllowedFrameTime: CFTimeInterval = 0
+    private var pendingDrawTimestamp: CFTimeInterval = 0
+    private var pendingDrawDuration: CFTimeInterval = 1.0 / 60.0
     private var lastAppliedFps: Int = -1
     private var lastAppliedScale: Float = -1
+    private var lastAppliedDrawableSize: CGSize = .zero
     private var hasDrawnOnce: Bool = false
     private var dirty: Bool = true
     private var touching: Bool = false
@@ -45,6 +56,8 @@ public final class LaundryRoomMetalView: UIView, RoomRendererProtocol {
 
         backgroundColor = UIColor(red: 0.039, green: 0.067, blue: 0.098, alpha: 1.0)
         mtkView.translatesAutoresizingMaskIntoConstraints = false
+        mtkView.delegate = self
+        mtkView.autoResizeDrawable = false
         mtkView.isPaused = true
         mtkView.enableSetNeedsDisplay = false
         mtkView.colorPixelFormat = .bgra8Unorm
@@ -74,7 +87,10 @@ public final class LaundryRoomMetalView: UIView, RoomRendererProtocol {
                 scene: scene
             )
             refreshSystemEnvironment()
-            requestFrame()
+            if hasValidLayoutSize {
+                applyResolutionScale(force: true)
+                requestFrame()
+            }
         } catch {
             failRenderer(error)
         }
@@ -92,16 +108,39 @@ public final class LaundryRoomMetalView: UIView, RoomRendererProtocol {
         }
     }
 
+    private static func safePixelDimension(_ value: CGFloat) -> Int? {
+        guard value.isFinite, value >= 1.0 else { return nil }
+        return min(max(Int(value.rounded()), 1), 8192)
+    }
+
+    private var hasValidLayoutSize: Bool {
+        bounds.width.isFinite && bounds.height.isFinite
+            && bounds.width >= 1.0 && bounds.height >= 1.0
+            && bounds.width <= 8192.0 && bounds.height <= 8192.0
+    }
+
     public override func didMoveToWindow() {
         super.didMoveToWindow()
+        guard window != nil else {
+            pauseDisplayLink()
+            return
+        }
         refreshSystemEnvironment()
+        guard hasValidLayoutSize else { return }
         applyResolutionScale(force: true)
+        drawImmediatelyIfReady()
         requestFrame()
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        applyResolutionScale(force: true)
+        mtkView.layoutIfNeeded()
+        guard hasValidLayoutSize else { return }
+        let sizeChanged = applyResolutionScale(force: true)
+        if !hasDrawnOnce || dirty || sizeChanged {
+            dirty = true
+            drawImmediatelyIfReady()
+        }
         requestFrame()
     }
 
@@ -112,6 +151,8 @@ public final class LaundryRoomMetalView: UIView, RoomRendererProtocol {
         guard renderer.roomScene != scene else { return }
         do {
             try renderer.loadScene(scene)
+            dirty = true
+            drawImmediatelyIfReady()
             requestFrame()
         } catch {
             failRenderer(error)
@@ -122,6 +163,10 @@ public final class LaundryRoomMetalView: UIView, RoomRendererProtocol {
         guard !isDisposed, let renderer else { return }
         do {
             try renderer.setMachines(machines)
+            dirty = true
+            if !hasDrawnOnce && hasValidLayoutSize {
+                drawImmediatelyIfReady()
+            }
             requestFrame()
         } catch {
             failRenderer(error)
@@ -166,6 +211,13 @@ public final class LaundryRoomMetalView: UIView, RoomRendererProtocol {
             refreshSystemEnvironment()
             lastFrameTimestamp = 0
             nextAllowedFrameTime = 0
+            if hasValidLayoutSize {
+                applyResolutionScale(force: true)
+                if !hasDrawnOnce {
+                    dirty = true
+                    drawImmediatelyIfReady()
+                }
+            }
             requestFrame()
         } else {
             touching = false
@@ -177,6 +229,7 @@ public final class LaundryRoomMetalView: UIView, RoomRendererProtocol {
         guard !isDisposed else { return }
         isDisposed = true
         pauseDisplayLink()
+        mtkView.delegate = nil
         for token in observers {
             NotificationCenter.default.removeObserver(token)
         }
@@ -269,12 +322,14 @@ public final class LaundryRoomMetalView: UIView, RoomRendererProtocol {
               let renderer,
               renderer.currentLayoutVersion == gestureLayoutVersion else { return }
         let pt = recognizer.location(in: self)
+        guard let viewW = Self.safePixelDimension(bounds.width),
+              let viewH = Self.safePixelDimension(bounds.height) else { return }
         do {
             let result = try renderer.handleTap(
                 x: Float(pt.x),
                 y: Float(pt.y),
-                viewWidth: Int(bounds.width),
-                viewHeight: Int(bounds.height),
+                viewWidth: viewW,
+                viewHeight: viewH,
                 motionEnabled: !UIAccessibility.isReduceMotionEnabled
             )
             switch result {
@@ -288,12 +343,22 @@ public final class LaundryRoomMetalView: UIView, RoomRendererProtocol {
         }
     }
 
-    // MARK: - DisplayLink & Adaptive Loop
+    // MARK: - DisplayLink & MTKViewDelegate Adaptive Loop
 
     private func requestFrame() {
         dirty = true
-        guard renderingActive, !isDisposed, failureEvent == nil, renderer != nil else { return }
+        guard renderingActive, !isDisposed, failureEvent == nil, renderer != nil, hasValidLayoutSize, window != nil else { return }
         ensureDisplayLinkRunning()
+    }
+
+    private func drawImmediatelyIfReady() {
+        guard renderingActive, !isDisposed, failureEvent == nil, renderer != nil, hasValidLayoutSize, window != nil else { return }
+        applyResolutionScale(force: false)
+        guard Self.safePixelDimension(mtkView.drawableSize.width) != nil,
+              Self.safePixelDimension(mtkView.drawableSize.height) != nil else { return }
+        pendingDrawTimestamp = CACurrentMediaTime()
+        pendingDrawDuration = 1.0 / 60.0
+        mtkView.draw()
     }
 
     private func ensureDisplayLinkRunning() {
@@ -315,6 +380,7 @@ public final class LaundryRoomMetalView: UIView, RoomRendererProtocol {
             pauseDisplayLink()
             return
         }
+        guard hasValidLayoutSize, window != nil else { return }
 
         let motionEnabled = !UIAccessibility.isReduceMotionEnabled
         let animated = renderer.hasActiveAnimations(motionEnabled: motionEnabled)
@@ -322,48 +388,76 @@ public final class LaundryRoomMetalView: UIView, RoomRendererProtocol {
         controller.setActivity(interacting: moving, animated: animated)
 
         let quality = controller.state()
-        applyDisplayFrameRate(quality.targetFps)
+        let needsDraw = dirty || !hasDrawnOnce || moving || animated
+        applyDisplayFrameRate(quality.targetFps, needsImmediateFrame: dirty || !hasDrawnOnce)
         applyResolutionScale(force: false)
 
-        if !dirty && !moving && !animated {
-            // True 0-FPS idle pause when the laundry room is completely still.
+        if !needsDraw {
+            // True 0-FPS idle pause once the initial frame is rendered and the room is still.
             pauseDisplayLink()
             return
         }
 
         let now = link.timestamp
         let period = 1.0 / Double(max(1, quality.targetFps))
-        if !dirty && nextAllowedFrameTime > 0 && now + 0.001 < nextAllowedFrameTime {
+        if !dirty && hasDrawnOnce && nextAllowedFrameTime > 0 && now + 0.001 < nextAllowedFrameTime {
             return
         }
 
+        pendingDrawTimestamp = now
+        pendingDrawDuration = link.duration
+        mtkView.draw()
+    }
+
+    public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        guard let w = Self.safePixelDimension(size.width),
+              let h = Self.safePixelDimension(size.height) else { return }
+        renderer?.updateViewport(width: w, height: h)
+    }
+
+    public func draw(in view: MTKView) {
+        guard renderingActive, !isDisposed, failureEvent == nil, let renderer else { return }
+        guard hasValidLayoutSize else { return }
+
+        if Self.safePixelDimension(view.drawableSize.width) == nil
+            || Self.safePixelDimension(view.drawableSize.height) == nil {
+            applyResolutionScale(force: true)
+        }
+        guard let w = Self.safePixelDimension(view.drawableSize.width),
+              let h = Self.safePixelDimension(view.drawableSize.height) else { return }
+
+        let now = pendingDrawTimestamp > 0 ? pendingDrawTimestamp : CACurrentMediaTime()
+        let motionEnabled = !UIAccessibility.isReduceMotionEnabled
+        let moving = touching || renderer.isCameraMoving
+        let animated = renderer.hasActiveAnimations(motionEnabled: motionEnabled)
+        controller.setActivity(interacting: moving, animated: animated)
+
+        let quality = controller.state()
+        let period = 1.0 / Double(max(1, quality.targetFps))
         let dt = lastFrameTimestamp == 0 ? 0 : min(max(now - lastFrameTimestamp, 0), 0.08)
         lastFrameTimestamp = now
         let cpuStart = CACurrentMediaTime()
 
         do {
             try renderer.stepAnimations(deltaSeconds: dt, touching: touching, motionEnabled: motionEnabled)
-            guard let pass = mtkView.currentRenderPassDescriptor,
-                  let drawable = mtkView.currentDrawable else {
+            guard let pass = view.currentRenderPassDescriptor,
+                  let drawable = view.currentDrawable else {
                 return
             }
-            let w = Int(mtkView.drawableSize.width)
-            let h = Int(mtkView.drawableSize.height)
-            guard w > 0 && h > 0 else { return }
-            try renderer.encodeAndCommit(
+
+            let submitted = try renderer.encodeAndCommit(
                 renderPassDescriptor: pass,
                 drawable: drawable,
                 viewportSize: (w, h)
             )
-            hasDrawnOnce = true
             let cpuDuration = CACurrentMediaTime() - cpuStart
-            let missed = nextAllowedFrameTime > 0 ? max(0, now - nextAllowedFrameTime - link.duration) : 0
+            let missed = nextAllowedFrameTime > 0 ? max(0, now - nextAllowedFrameTime - pendingDrawDuration) : 0
             let decision = controller.observeFrame(
                 timestamp: now,
                 gpuSeconds: renderer.latestGpuDurationSeconds,
                 cpuSeconds: cpuDuration,
                 scheduledBudgetSeconds: period,
-                rendererBusy: false,
+                rendererBusy: !submitted,
                 missedVsyncSeconds: missed
             )
             if let toast = decision.toastMessage {
@@ -373,18 +467,25 @@ public final class LaundryRoomMetalView: UIView, RoomRendererProtocol {
                 try renderer.setShadowMapSize(decision.resolutionScale <= 0.85 ? 512 : 1024)
                 applyResolutionScale(force: true)
             }
-            dirty = false
-            nextAllowedFrameTime = now + period
-            if !moving && !animated && !renderer.hasActiveAnimations(motionEnabled: motionEnabled) {
-                pauseDisplayLink()
+            if submitted {
+                hasDrawnOnce = true
+                dirty = false
+                nextAllowedFrameTime = now + period
+                if !moving && !animated && !renderer.hasActiveAnimations(motionEnabled: motionEnabled) {
+                    pauseDisplayLink()
+                }
             }
         } catch {
             failRenderer(error)
         }
     }
 
-    private func applyDisplayFrameRate(_ fps: Int) {
+    private func applyDisplayFrameRate(_ fps: Int, needsImmediateFrame: Bool) {
         guard fps != lastAppliedFps, let link = displayLink else { return }
+        if fps <= 0 && needsImmediateFrame {
+            // Never pause displayLink before a dirty/initial frame has rendered.
+            return
+        }
         lastAppliedFps = fps
         guard fps > 0 else {
             link.isPaused = true
@@ -394,16 +495,24 @@ public final class LaundryRoomMetalView: UIView, RoomRendererProtocol {
         link.preferredFrameRateRange = CAFrameRateRange(minimum: min(30, target), maximum: target, preferred: target)
     }
 
-    private func applyResolutionScale(force: Bool) {
-        let scale = controller.state().resolutionScale
-        guard force || scale != lastAppliedScale else { return }
+    @discardableResult
+    private func applyResolutionScale(force: Bool) -> Bool {
+        guard hasValidLayoutSize else { return false }
+        let rawControllerScale = controller.state().resolutionScale
+        let scale: Float = (rawControllerScale.isFinite && rawControllerScale > 0.1) ? rawControllerScale : 1.0
+        let rawDisplayScale = window?.windowScene?.screen.scale ?? traitCollection.displayScale
+        let screenScale: CGFloat = (rawDisplayScale.isFinite && rawDisplayScale > 0) ? rawDisplayScale : 2.0
+        guard let w = Self.safePixelDimension(bounds.width * screenScale * CGFloat(scale)),
+              let h = Self.safePixelDimension(bounds.height * screenScale * CGFloat(scale)) else {
+            return false
+        }
+        let targetSize = CGSize(width: w, height: h)
+        guard force || scale != lastAppliedScale || targetSize != lastAppliedDrawableSize else { return false }
         lastAppliedScale = scale
-        let rawScale = window?.windowScene?.screen.scale ?? traitCollection.displayScale
-        let screenScale = rawScale > 0 ? rawScale : 2.0
-        let w = max(1, Int((bounds.width * screenScale * CGFloat(scale)).rounded()))
-        let h = max(1, Int((bounds.height * screenScale * CGFloat(scale)).rounded()))
-        mtkView.drawableSize = CGSize(width: w, height: h)
+        lastAppliedDrawableSize = targetSize
+        mtkView.drawableSize = targetSize
         renderer?.updateViewport(width: w, height: h)
+        return true
     }
 
     // MARK: - System Observers & Error Recovery

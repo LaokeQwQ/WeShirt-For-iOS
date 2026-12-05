@@ -4,10 +4,32 @@ import Foundation
 
 public struct OccupancyResponse: Codable, Equatable, Sendable {
     public let occupancy: [String: PublicOccupancy]
+
+    private enum CodingKeys: String, CodingKey { case occupancy }
+
+    public init(occupancy: [String: PublicOccupancy] = [:]) {
+        self.occupancy = occupancy
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        occupancy = try c.decodeIfPresent([String: PublicOccupancy].self, forKey: .occupancy) ?? [:]
+    }
 }
 
 public struct MappingResponse: Codable, Equatable, Sendable {
     public let mapping: [String: String]
+
+    private enum CodingKeys: String, CodingKey { case mapping }
+
+    public init(mapping: [String: String] = [:]) {
+        self.mapping = mapping
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mapping = try c.decodeIfPresent([String: String].self, forKey: .mapping) ?? [:]
+    }
 }
 
 public struct MobileAuthExchangeRequest: Codable, Equatable, Sendable {
@@ -177,26 +199,92 @@ public struct AssistantHistoryResponse: Codable, Equatable, Sendable {
 
 public struct AnnouncementsResponse: Codable, Equatable, Sendable {
     public let announcements: [AnnouncementItem]
+
+    private enum CodingKeys: String, CodingKey { case announcements }
+
+    public init(announcements: [AnnouncementItem] = []) {
+        self.announcements = announcements
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        announcements = try c.decodeIfPresent([AnnouncementItem].self, forKey: .announcements) ?? []
+    }
 }
 
 public struct ChannelsResponse: Codable, Equatable, Sendable {
     public let channels: [ChannelInfo]
+
+    private enum CodingKeys: String, CodingKey { case channels }
+
+    public init(channels: [ChannelInfo] = []) {
+        self.channels = channels
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        channels = try c.decodeIfPresent([ChannelInfo].self, forKey: .channels) ?? []
+    }
 }
 
 public struct ChannelNoticesResponse: Codable, Equatable, Sendable {
     public let notices: [ChannelNotice]
+
+    private enum CodingKeys: String, CodingKey { case notices }
+
+    public init(notices: [ChannelNotice] = []) {
+        self.notices = notices
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        notices = try c.decodeIfPresent([ChannelNotice].self, forKey: .notices) ?? []
+    }
 }
 
 public struct ChannelParticipantsResponse: Codable, Equatable, Sendable {
     public let participants: [ChannelParticipant]
+
+    private enum CodingKeys: String, CodingKey { case participants }
+
+    public init(participants: [ChannelParticipant] = []) {
+        self.participants = participants
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        participants = try c.decodeIfPresent([ChannelParticipant].self, forKey: .participants) ?? []
+    }
 }
 
 public struct QueueResponse: Codable, Equatable, Sendable {
     public let queue: [QueueEntry]
+
+    private enum CodingKeys: String, CodingKey { case queue }
+
+    public init(queue: [QueueEntry] = []) {
+        self.queue = queue
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        queue = try c.decodeIfPresent([QueueEntry].self, forKey: .queue) ?? []
+    }
 }
 
 public struct QueueNoticesResponse: Codable, Equatable, Sendable {
     public let notices: [QueueNotice]
+
+    private enum CodingKeys: String, CodingKey { case notices }
+
+    public init(notices: [QueueNotice] = []) {
+        self.notices = notices
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        notices = try c.decodeIfPresent([QueueNotice].self, forKey: .notices) ?? []
+    }
 }
 
 public struct AdminAccessCodesResponse: Codable, Equatable, Sendable {

@@ -18,17 +18,18 @@ public enum AppTab: Int, CaseIterable, Hashable, Identifiable, Sendable {
         case .laundry: return "我的洗衣"
         case .assistant: return "AI 助手"
         case .channels: return "频道"
-        case .settings: return "设置"
+        case .settings: return "我的"
         }
     }
 
+    /// Balanced outline SF Symbols of uniform optical weight; iOS 18+/26 handles active highlight cleanly.
     public var systemImage: String {
         switch self {
         case .room: return "washer"
         case .laundry: return "tshirt"
         case .assistant: return "sparkles"
         case .channels: return "bubble.left.and.bubble.right"
-        case .settings: return "gearshape"
+        case .settings: return "person.crop.circle"
         }
     }
 }
@@ -97,6 +98,7 @@ public final class WeShirtThemeStore {
 
     public var appearance: AppearanceMode {
         didSet {
+            guard appearance != oldValue else { return }
             defaults.set(appearance.rawValue, forKey: Self.appearanceKey)
             onThemeChanged?()
         }
@@ -104,6 +106,7 @@ public final class WeShirtThemeStore {
 
     public var palette: AccentPalette {
         didSet {
+            guard palette != oldValue else { return }
             defaults.set(palette.rawValue, forKey: Self.paletteKey)
             onThemeChanged?()
         }
@@ -111,6 +114,7 @@ public final class WeShirtThemeStore {
 
     public var roomQuality: RoomQualityPreference {
         didSet {
+            guard roomQuality != oldValue else { return }
             defaults.set(roomQuality.rawValue, forKey: Self.roomQualityKey)
         }
     }

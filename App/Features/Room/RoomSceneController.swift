@@ -161,6 +161,9 @@ struct LaundryRoomMetalViewRepresentable: UIViewRepresentable {
             view.onFatalRenderFailure = { [weak self] summary in
                 self?.controller.handleRendererFailure(summary)
             }
+            if let existingFailure = view.renderStatistics.failureEvent {
+                controller.handleRendererFailure(existingFailure)
+            }
         }
     }
 }

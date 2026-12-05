@@ -75,31 +75,79 @@ final class RoomMetalPipelineTests: XCTestCase {
         var quantizedColors = Set<UInt32>()
         var hasBrightCabinet = false
         var hasVividStatusRing = false
+        var brightWarmIvoryFloorPixels = 0
 
-        for i in stride(from: 0, to: rgba.count, by: 4) {
-            let r = rgba[i]
-            let g = rgba[i + 1]
-            let b = rgba[i + 2]
-            if r > 30 || g > 35 || b > 45 {
-                nonBackground += 1
+        for py in 0..<480 {
+            for px in 0..<320 {
+                let i = (py * 320 + px) * 4
+                let r = rgba[i]
+                let g = rgba[i + 1]
+                let b = rgba[i + 2]
+                if r > 30 || g > 35 || b > 45 {
+                    nonBackground += 1
+                }
+                if r > 150 && g > 150 && b > 150 {
+                    hasBrightCabinet = true
+                }
+                if py >= 310 && py <= 430 && px >= 110 && px <= 210 {
+                    if r > 150 && g > 145 && b > 128 && r < 245 && Int(r) - Int(b) < 42 {
+                        brightWarmIvoryFloorPixels += 1
+                    }
+                }
+                // Vivid green/amber/orange/red status ring pixels
+                if (g > 150 && r < 90 && b < 120) || (r > 190 && g > 120 && b < 70) || (r > 190 && g < 90 && b < 90) {
+                    hasVividStatusRing = true
+                }
+                let q = (UInt32(r >> 4) << 8) | (UInt32(g >> 4) << 4) | UInt32(b >> 4)
+                quantizedColors.insert(q)
             }
-            if r > 150 && g > 150 && b > 150 {
-                hasBrightCabinet = true
-            }
-            // Vivid green/amber/orange/red status ring pixels
-            if (g > 150 && r < 90 && b < 120) || (r > 190 && g > 120 && b < 70) || (r > 190 && g < 90 && b < 90) {
-                hasVividStatusRing = true
-            }
-            let q = (UInt32(r >> 4) << 8) | (UInt32(g >> 4) << 4) | UInt32(b >> 4)
-            quantizedColors.insert(q)
         }
 
         XCTAssertGreaterThan(nonBackground, 20_000, "Guiyuan room render appears blank")
         XCTAssertGreaterThan(quantizedColors.count, 32, "Guiyuan room render lacks color diversity")
         XCTAssertTrue(hasBrightCabinet, "Light-colored enamel cabinets must be visible")
         XCTAssertTrue(hasVividStatusRing, "Colored porthole status rings must be visible")
+        XCTAssertGreaterThan(brightWarmIvoryFloorPixels, 1_500, "Bright architectural warm-ivory ceramic floor tiles must be visible in aisle")
         XCTAssertEqual(renderer.statistics(surfaceReady: true).machineCount, 9)
         XCTAssertGreaterThanOrEqual(renderer.statistics(surfaceReady: true).meshCount, 20)
+    }
+
+    func testDirtyTrackedShadowMapSkipsPassDuringOrbitAndGarmentTumbling() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            throw XCTSkip("No Metal GPU available")
+        }
+        let renderer = try MetalRoomRenderer(device: device)
+        let machines = RoomLayout.guiyuanSlots.map { slot in
+            RoomMachine(
+                id: "m-\(slot.slot)",
+                slot: slot.slot,
+                label: "Machine \(slot.slot)",
+                state: slot.slot == "1" ? .running : .idle,
+                kind: slot.isDryer ? "dryer" : "washer"
+            )
+        }
+        _ = try renderer.renderOffscreenSnapshot(scene: .guiyuan, machines: machines, width: 320, height: 480)
+        let initialShadows = renderer.shadowPassCount
+        let initialFrames = renderer.renderedFrames
+        XCTAssertEqual(initialShadows, 1)
+
+        // Pure camera orbit, zoom, and internal garment tumbling must NOT trigger shadow map rebuild.
+        renderer.orbit(deltaX: 24, deltaY: -8)
+        renderer.applyZoom(scaleFactor: 1.08)
+        try renderer.stepAnimations(deltaSeconds: 1.0 / 60.0, touching: false, motionEnabled: true)
+        _ = try renderer.renderCurrentStateOffscreen(width: 320, height: 480)
+
+        XCTAssertEqual(renderer.renderedFrames, initialFrames + 1)
+        XCTAssertEqual(renderer.shadowPassCount, initialShadows, "Camera orbit and garment rotation must reuse cached shadow map")
+
+        // Changing a machine from idle (open door) to running (closing door) must dirty and rebuild shadow map.
+        let updated = machines.map { m in
+            m.slot == "2" ? RoomMachine(id: m.id, slot: m.slot, label: m.label, state: .running, kind: m.kind) : m
+        }
+        try renderer.setMachines(updated)
+        try renderer.stepAnimations(deltaSeconds: 0.05, touching: false, motionEnabled: true)
+        _ = try renderer.renderCurrentStateOffscreen(width: 320, height: 480)
+        XCTAssertGreaterThan(renderer.shadowPassCount, initialShadows, "Door motion must refresh shadow map")
     }
 
     func testOffscreenLiuyuanPreviewRendersNonEmptyPixelsWithoutBoundMachines() throws {

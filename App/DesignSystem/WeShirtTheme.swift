@@ -43,31 +43,31 @@ public enum AccentPalette: String, CaseIterable, Identifiable, Codable, Sendable
 
     public var color: Color {
         switch self {
-        case .blue: Color(hex: 0x2965D9)
-        case .green: Color(hex: 0x28765D)
-        case .purple: Color(hex: 0x7452B0)
+        case .blue: Color(hex: 0x2563EB)
+        case .green: Color(hex: 0x1F7A5C)
+        case .purple: Color(hex: 0x6D4CC2)
         case .system: .accentColor
         }
     }
 
     public var softSurfaceColor: Color {
-        color.opacity(0.14)
+        color.opacity(0.12)
     }
 }
 
 public enum WeShirtStatusColor {
-    public static let idle = Color(hex: 0x22C55E)
-    public static let running = Color(hex: 0xF59E0B)
-    public static let finishing = Color(hex: 0xE2BD68)
-    public static let attention = Color(hex: 0xF97316)
-    public static let fault = Color(hex: 0xEF4444)
+    public static let idle = Color(hex: 0x16A34A)
+    public static let running = Color(hex: 0xD97706)
+    public static let finishing = Color(hex: 0xD4A64A)
+    public static let attention = Color(hex: 0xEA580C)
+    public static let fault = Color(hex: 0xDC2626)
     public static let unknown = Color(hex: 0x6B7280)
     public static let mentionBadge = Color(hex: 0xD87717)
 
-    public static let staleBannerLightBackground = Color(hex: 0xFFE7A3)
-    public static let staleBannerLightForeground = Color(hex: 0x534119)
-    public static let staleBannerDarkBackground = Color(hex: 0x534119)
-    public static let staleBannerDarkForeground = Color(hex: 0xFFE7A3)
+    public static let staleBannerLightBackground = Color(hex: 0xFEF0C7)
+    public static let staleBannerLightForeground = Color(hex: 0x5C4310)
+    public static let staleBannerDarkBackground = Color(hex: 0x4A3916)
+    public static let staleBannerDarkForeground = Color(hex: 0xFCE39D)
 }
 
 public struct WeShirtTheme: Equatable, Sendable {
@@ -83,15 +83,19 @@ public struct WeShirtTheme: Equatable, Sendable {
     public var accentSoftSurface: Color { palette.softSurfaceColor }
 
     public static func surfaceBackground(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color(hex: 0x12151A) : Color(hex: 0xF5F7FA)
+        colorScheme == .dark ? Color(hex: 0x0F1216) : Color(hex: 0xF3F5F8)
     }
 
     public static func cardBackground(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color(hex: 0x1B2028) : Color(hex: 0xFFFFFF)
+        colorScheme == .dark ? Color(hex: 0x181D25) : Color(hex: 0xFFFFFF)
     }
 
     public static func cardBorder(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08)
+        colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06)
+    }
+
+    public static func cardShadow(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.clear : Color.black.opacity(0.04)
     }
 
     public static func staleBannerBackground(for colorScheme: ColorScheme) -> Color {
