@@ -502,6 +502,8 @@ struct RoomTabView: View {
         let bound = !roomMachine.id.hasPrefix("unbound:")
         let selected = controller.selectedMachineId == roomMachine.id
         let statusColor = roomStateColor(roomMachine.state)
+        let typeTag = roomMachine.isDryer ? "烘干" : "洗衣"
+        let statusLabel = roomStateLabel(roomMachine.state, bound: bound)
 
         return Button {
             guard bound, let matched = allMachines.first(where: { $0.id == roomMachine.id }) else {
@@ -516,11 +518,15 @@ struct RoomTabView: View {
                 Circle()
                     .fill(selected ? Color.white : statusColor)
                     .frame(width: 6, height: 6)
+                Text(typeTag)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(selected ? Color.white.opacity(0.9) : .secondary)
+                    .lineLimit(1)
                 Text(roomMachine.slot)
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .lineLimit(1)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 11)
             .frame(height: 34)
             .background(
                 selected ? theme.accent : WeShirtTheme.cardBackground(for: colorScheme),
@@ -535,8 +541,19 @@ struct RoomTabView: View {
         .buttonStyle(.plain)
         .disabled(!bound)
         .opacity(bound ? 1.0 : 0.45)
-        .accessibilityLabel("\(roomMachine.slot) \(roomMachine.isDryer ? "烘干机" : "洗衣机") \(roomMachine.label)")
+        .accessibilityLabel("\(roomMachine.slot) 号\(roomMachine.isDryer ? "烘干机" : "洗衣机")，\(statusLabel)")
         .accessibilityIdentifier("room-slot:\(roomMachine.slot)")
+    }
+
+    private func roomStateLabel(_ state: RoomMachineState, bound: Bool) -> String {
+        switch state {
+        case .idle: return "空闲"
+        case .running, .finishing: return "使用中"
+        case .awaitingPickup: return "疑似未取"
+        case .review: return "待复核"
+        case .fault: return "故障"
+        case .unknown: return bound ? "状态待更新" : "未绑定"
+        }
     }
 
     private func roomStateColor(_ state: RoomMachineState) -> Color {

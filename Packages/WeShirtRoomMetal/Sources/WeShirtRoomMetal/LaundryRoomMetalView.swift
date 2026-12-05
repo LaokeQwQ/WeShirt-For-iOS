@@ -399,7 +399,6 @@ public final class LaundryRoomMetalView: UIView, RoomRendererProtocol, MTKViewDe
         }
 
         let now = link.timestamp
-        let period = 1.0 / Double(max(1, quality.targetFps))
         if !dirty && hasDrawnOnce && nextAllowedFrameTime > 0 && now + 0.001 < nextAllowedFrameTime {
             return
         }
