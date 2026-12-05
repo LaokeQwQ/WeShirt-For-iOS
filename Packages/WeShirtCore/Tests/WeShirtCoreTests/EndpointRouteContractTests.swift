@@ -240,7 +240,7 @@ final class EndpointRouteContractTests: XCTestCase {
         XCTAssertEqual(enabledBody["enabled"] as? Bool, false)
     }
 
-    func testAssistantStreamRawWavTranscribeAndMemoryRoutes() async throws {
+    func testAssistantStreamAndMemoryRoutes() async throws {
         let testId = UUID().uuidString
         defer { MockURLProtocol.unregister(id: testId) }
         let captured = LockedArray<CapturedRequest>()
@@ -253,8 +253,6 @@ final class EndpointRouteContractTests: XCTestCase {
             case ("POST", "/api/assistant/chat/stream"):
                 let sse = "event: delta\ndata: {\"delta\":\"你好\"}\n\nevent: done\ndata: {\"reply\":\"你好\",\"messages\":[]}\n\n"
                 return (200, Data(sse.utf8))
-            case ("POST", "/api/assistant/transcribe"):
-                return (200, Data(#"{"text":"现在有空机吗"}"#.utf8))
             case ("PATCH", "/api/assistant/memory"), ("DELETE", "/api/assistant/memory"):
                 return (200, Data(#"{"enabled":true,"note":"习惯晚上洗"}"#.utf8))
             default:
@@ -271,10 +269,6 @@ final class EndpointRouteContractTests: XCTestCase {
         }
         XCTAssertEqual(streamEvents.count, 2)
 
-        let wav = try WavAudioEncoder.encodePCM16(samples: [Int16](repeating: 42, count: 1_600))
-        let transcript = try await client.transcribeAssistant(wavData: wav)
-        XCTAssertEqual(transcript.text, "现在有空机吗")
-
         _ = try await client.updateAssistantMemory(enabled: true, note: "习惯晚上洗")
         _ = try await client.clearAssistantMemory()
 
@@ -284,17 +278,12 @@ final class EndpointRouteContractTests: XCTestCase {
             [
                 "GET /api/assistant/status",
                 "POST /api/assistant/chat/stream",
-                "POST /api/assistant/transcribe",
                 "PATCH /api/assistant/memory",
                 "DELETE /api/assistant/memory",
             ]
         )
         // Stream has NO ?stream=1 query param.
         XCTAssertEqual(reqs[1].query, "")
-        // Transcribe sends raw binary WAV directly with audio/wav (NO multipart).
-        XCTAssertEqual(reqs[2].contentType, "audio/wav")
-        XCTAssertFalse(reqs[2].contentType.contains("multipart"))
-        XCTAssertEqual(reqs[2].body, wav)
     }
 
     func testCommunityMessagesAndRawBinaryMediaRoutes() async throws {

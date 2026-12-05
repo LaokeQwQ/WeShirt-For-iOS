@@ -6,7 +6,7 @@ public enum AssistantSSEEvent: Equatable, Sendable {
     case done(AssistantChatResult)
 }
 
-/// Bounded SSE decoder for `/api/assistant/chat?stream=1`.
+/// Bounded SSE decoder for `/api/assistant/chat/stream`.
 /// Enforces 2 MB stream cap, 512 KB frame/line cap, 6,000-character answer cap, and zero auto-replay.
 public struct AssistantSSEDecoder: Sendable {
     public static let maxStreamBytes = 2 * 1024 * 1024

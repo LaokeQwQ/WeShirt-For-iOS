@@ -196,6 +196,18 @@ final class NotificationWidgetAndActivityTests: XCTestCase {
         let hashInviteURL = URL(string: "https://weshirt.laoker.cc/#/social?ticket=ticket_98765432")!
         XCTAssertEqual(UniversalLinkRouter.resolve(url: hashInviteURL), .invite(ticket: "ticket_98765432"))
 
+        // Real backend signed ticket format: <base64url>.<64hex> (> 64 chars with dot separator).
+        let signedTicket = "eyJ0eXBlIjoic29jaWFsLWludml0ZSIsImludml0ZUlkIjoiaV9hYmMxMjMiLCJraW5kIjoiZnJpZW5kIiwiZXhwIjoxNzY1MDAwMDAwMDAwfQ." + String(repeating: "a1b2c3d4", count: 8)
+        let signedSocialURL = URL(string: "https://weshirt.laoker.cc/#/social?ticket=\(signedTicket)")!
+        XCTAssertEqual(UniversalLinkRouter.resolve(url: signedSocialURL), .invite(ticket: signedTicket))
+        let signedInviteURL = URL(string: "https://weshirt.laoker.cc/invite/\(signedTicket)")!
+        XCTAssertEqual(UniversalLinkRouter.resolve(url: signedInviteURL), .invite(ticket: signedTicket))
+
+        // Reject malformed dot patterns (`..`, leading/trailing `.`).
+        XCTAssertFalse(ShareLinks.isValidTicket("abc..def12345"))
+        XCTAssertFalse(ShareLinks.isValidTicket(".abcdef12345"))
+        XCTAssertFalse(ShareLinks.isValidTicket("abcdef12345."))
+
         let skillURL = URL(string: "https://weshirt.laoker.cc/#/assistant?skill=old_skill")!
         XCTAssertEqual(UniversalLinkRouter.resolve(url: skillURL), .deprecatedSkillLink(skill: "old_skill"))
 

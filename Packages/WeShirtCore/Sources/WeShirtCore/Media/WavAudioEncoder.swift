@@ -48,7 +48,7 @@ public struct WavAudioInfo: Equatable, Sendable {
     }
 }
 
-/// Encodes and validates 16 kHz / 16-bit / mono PCM RIFF/WAVE audio for `/api/assistant/transcribe`.
+/// Encodes and validates 16 kHz / 16-bit / mono PCM RIFF/WAVE audio buffers.
 public enum WavAudioEncoder {
     public static let sampleRate = 16_000
     public static let channels = 1

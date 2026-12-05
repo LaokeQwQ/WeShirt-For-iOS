@@ -37,6 +37,9 @@ targets:
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
           - "@executable_path/Frameworks"
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: YES
     dependencies:
       - package: WeShirtCore
       - package: WeShirtRoomCore
@@ -82,6 +85,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.laoke.weshirt.tests
         GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/WeShirt.app/WeShirt"
+        BUNDLE_LOADER: "$(TEST_HOST)"
     dependencies:
       - target: WeShirtApp
       - package: WeShirtCore

@@ -175,10 +175,6 @@ public struct AssistantHistoryResponse: Codable, Equatable, Sendable {
     public let messages: [AssistantChatMessage]
 }
 
-public struct TranscribeResponse: Codable, Equatable, Sendable {
-    public let text: String
-}
-
 public struct AnnouncementsResponse: Codable, Equatable, Sendable {
     public let announcements: [AnnouncementItem]
 }
@@ -752,19 +748,6 @@ public extension APIClient {
         decoder: AssistantSSEDecoder = AssistantSSEDecoder()
     ) -> AsyncThrowingStream<AssistantSSEEvent, any Error> {
         streamAssistantRaw(path: "/api/assistant/chat/stream", queryItems: [], body: request, decoder: decoder)
-    }
-
-    /// Sends raw binary 16 kHz / 16-bit / mono WAV directly with `Content-Type: audio/wav` (never multipart).
-    func transcribeAssistant(wavData: Data) async throws -> TranscribeResponse {
-        _ = try WavAudioEncoder.validateWavData(wavData)
-        let (data, _) = try await sendRawData(
-            method: .post,
-            path: "/api/assistant/transcribe",
-            bodyData: wavData,
-            contentType: "audio/wav",
-            options: RequestOptions(authMode: .bearer, timeoutSeconds: 45)
-        )
-        return try WeShirtDateCoding.makeDecoder().decode(TranscribeResponse.self, from: data)
     }
 
     func fetchAssistantMemory() async throws -> AssistantMemory {

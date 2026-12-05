@@ -4,13 +4,17 @@ public enum ShareLinks {
     public static let defaultOrigin = URL(string: "https://weshirt.laoker.cc")!
 
     public static func isValidTicket(_ ticket: String) -> Bool {
-        guard ticket.count >= 8, ticket.count <= 64 else { return false }
+        guard ticket.count >= 8, ticket.count <= 512 else { return false }
+        guard !ticket.hasPrefix("."), !ticket.hasSuffix("."), !ticket.contains("..") else {
+            return false
+        }
         return ticket.unicodeScalars.allSatisfy { scalar in
             let v = scalar.value
             return (v >= 48 && v <= 57) // 0-9
                 || (v >= 65 && v <= 90) // A-Z
                 || (v >= 97 && v <= 122) // a-z
                 || v == 45 // -
+                || v == 46 // .
                 || v == 95 // _
         }
     }
