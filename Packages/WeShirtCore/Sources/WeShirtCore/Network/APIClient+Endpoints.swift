@@ -440,7 +440,7 @@ public extension APIClient {
             method: .post,
             path: "/api/mobile/auth/logout",
             body: MobileRefreshRequest(refreshToken: refreshToken, installationId: installationId),
-            options: RequestOptions(authMode: .optionalBearer)
+            options: RequestOptions(authMode: .none)
         )
     }
 
