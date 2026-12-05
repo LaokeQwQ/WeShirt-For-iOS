@@ -1,0 +1,8 @@
+#include "Base.xcconfig"
+
+WESHIRT_APNS_ENV = sandbox
+WESHIRT_APS_ENTITLEMENT = development
+WESHIRT_ALLOW_ENDPOINT_OVERRIDE = 1
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) DEBUG WESHIRT_SANDBOX_APNS
+
+#include? "Local.xcconfig"

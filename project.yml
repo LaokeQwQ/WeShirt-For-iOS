@@ -1,0 +1,102 @@
+name: WeShirt
+options:
+  bundleIdPrefix: com.laoke
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+  defaultConfig: Debug
+
+configFiles:
+  Debug: Config/Debug.xcconfig
+  Release: Config/Release.xcconfig
+
+packages:
+  WeShirtCore:
+    path: Packages/WeShirtCore
+  WeShirtRoomCore:
+    path: Packages/WeShirtRoomCore
+  WeShirtRoomMetal:
+    path: Packages/WeShirtRoomMetal
+
+targets:
+  WeShirtApp:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: App
+        excludes:
+          - "Info.plist"
+          - "WeShirt.entitlements"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.laoke.weshirt
+        PRODUCT_NAME: WeShirt
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/WeShirt.entitlements
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+    dependencies:
+      - package: WeShirtCore
+      - package: WeShirtRoomCore
+      - package: WeShirtRoomMetal
+      - target: WeShirtWidgets
+        embed: true
+        codeSign: true
+    scheme:
+      testTargets:
+        - WeShirtAppTests
+        - WeShirtUITests
+
+  WeShirtWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Widgets
+        excludes:
+          - "Info.plist"
+          - "WeShirtWidgets.entitlements"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.laoke.weshirt.widgets
+        PRODUCT_NAME: WeShirtWidgets
+        INFOPLIST_FILE: Widgets/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Widgets/WeShirtWidgets.entitlements
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+    dependencies:
+      - package: WeShirtCore
+
+  WeShirtAppTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Tests/WeShirtAppTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.laoke.weshirt.tests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: WeShirtApp
+      - package: WeShirtCore
+      - package: WeShirtRoomCore
+
+  WeShirtUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Tests/WeShirtUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.laoke.weshirt.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: WeShirtApp
+    dependencies:
+      - target: WeShirtApp

@@ -1,0 +1,18 @@
+// Shared base build settings for WeShirt-For-iOS.
+// Local signing (DEVELOPMENT_TEAM) and private DingTalk URL scheme override
+// may be placed in an untracked Config/Local.xcconfig file.
+
+IPHONEOS_DEPLOYMENT_TARGET = 18.0
+SWIFT_VERSION = 6.0
+SWIFT_STRICT_CONCURRENCY = complete
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+TARGETED_DEVICE_FAMILY = 1
+SUPPORTS_MACCATALYST = NO
+CODE_SIGN_STYLE = Automatic
+GENERATE_INFOPLIST_FILE = NO
+
+// Note: `$()` prevents `.xcconfig` from parsing `//` as a line comment.
+WESHIRT_BASE_URL = https:/$()/weshirt.laoker.cc
+WESHIRT_APP_GROUP = group.com.laoke.weshirt
+WESHIRT_DINGTALK_SCHEME = dingtalk-weshirt-appkey

@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh-Hans</string>
+  <key>CFBundleDisplayName</key>
+  <string>WeShirt</string>
+  <key>CFBundleExecutable</key>
+  <string>$(EXECUTABLE_NAME)</string>
+  <key>CFBundleIdentifier</key>
+  <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>$(PRODUCT_NAME)</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>$(MARKETING_VERSION)</string>
+  <key>CFBundleVersion</key>
+  <string>$(CURRENT_PROJECT_VERSION)</string>
+  <key>LSRequiresIPhoneOS</key>
+  <true/>
+  <key>ITSAppUsesNonExemptEncryption</key>
+  <false/>
+  <key>NSSupportsLiveActivities</key>
+  <true/>
+  <key>UIApplicationSceneManifest</key>
+  <dict>
+    <key>UIApplicationSupportsMultipleScenes</key>
+    <false/>
+  </dict>
+  <key>UILaunchScreen</key>
+  <dict/>
+  <key>UISupportedInterfaceOrientations</key>
+  <array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
+  <key>UIBackgroundModes</key>
+  <array>
+    <string>remote-notification</string>
+    <string>fetch</string>
+  </array>
+  <key>BGTaskSchedulerPermittedIdentifiers</key>
+  <array>
+    <string>com.laoke.weshirt.refresh</string>
+  </array>
+  <key>LSApplicationQueriesSchemes</key>
+  <array>
+    <string>dingtalk</string>
+    <string>dingtalk-open</string>
+    <string>dingtalk-sso</string>
+  </array>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>CFBundleURLName</key>
+      <string>com.laoke.weshirt.dingtalk</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>$(WESHIRT_DINGTALK_SCHEME)</string>
+      </array>
+    </dict>
+  </array>
+  <key>NSCameraUsageDescription</key>
+  <string>用于拍摄洗衣机或烘干机现场照片、扫描好友二维码、AI 识图以及巡检全景上传。</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>用于 AI 洗衣助手语音提问以及录制不超过 30 秒的频道短视频。</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>服务端语音转写暂不可用时，用于在本地将语音转为文字。</string>
+  <key>WeShirtBaseURL</key>
+  <string>$(WESHIRT_BASE_URL)</string>
+  <key>WeShirtAppGroup</key>
+  <string>$(WESHIRT_APP_GROUP)</string>
+  <key>WeShirtAPNsEnvironment</key>
+  <string>$(WESHIRT_APNS_ENV)</string>
+  <key>WeShirtAllowEndpointOverride</key>
+  <string>$(WESHIRT_ALLOW_ENDPOINT_OVERRIDE)</string>
+</dict>
+</plist>

@@ -1,0 +1,38 @@
+# Generated Xcode project (regenerated via `xcodegen generate`)
+WeShirt.xcodeproj/
+*.xcworkspace/
+!*.xcworkspace/contents.xcworkspacedata
+
+# Xcode & SwiftPM build outputs
+.build/
+.swiftpm/
+build/
+DerivedData/
+*.xcresult/
+*.xcarchive/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# User-specific Xcode state
+xcuserdata/
+*.xcuserstate
+*.moved-aside
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+
+# Local signing, credentials & private assets (NEVER commit)
+Config/Local.xcconfig
+*.p8
+*.p12
+*.cer
+*.mobileprovision
+App/Resources/Private/
+.env
+.env.*
+
+# OS artifacts
+.DS_Store
+Thumbs.db
