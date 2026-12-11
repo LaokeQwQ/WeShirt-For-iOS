@@ -137,8 +137,7 @@ final class NotificationsAndThemeTests: XCTestCase {
         XCTAssertEqual(reloaded.roomQuality, .battery)
     }
 
-    func testDingTalkAuthBridgeEnforcesNativeOnlyZeroWebFallback() async throws {
-        let bridge = DingTalkAuthBridge(expectedCallbackHost: "weshirt.laoker.cc")
+    func testDingTalkAuthBridgeBuildsWebOAuthURLAndValidatesCallbacks() throws {
         let issuedAt = Date()
         let request = DingTalkAuthRequest(
             clientId: "ding_client_test",
@@ -147,20 +146,63 @@ final class NotificationsAndThemeTests: XCTestCase {
             issuedAt: issuedAt
         )
 
-        // Native-only policy is permanently locked on.
-        XCTAssertTrue(request.forbidWebAuth)
-
-        // In iOS Simulator (DingTalk app not installed), startAuthorization MUST fail with .notInstalled (never Safari/WebView).
-        if !bridge.isDingTalkInstalled {
-            do {
-                _ = try await bridge.startAuthorization(request)
-                XCTFail("Expected .notInstalled when DingTalk is absent")
-            } catch let error as DingTalkAuthError {
-                XCTAssertEqual(error, .notInstalled)
+        // Official DingTalk OAuth URL for ASWebAuthenticationSession is constructed cleanly.
+        let authURL = try DingTalkAuthBridge.buildWebAuthURL(for: request)
+        let authComponents = try XCTUnwrap(URLComponents(url: authURL, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(authComponents.scheme, "https")
+        XCTAssertEqual(authComponents.host, "login.dingtalk.com")
+        XCTAssertEqual(authComponents.path, "/oauth2/auth")
+        let queryMap = Dictionary(
+            uniqueKeysWithValues: (authComponents.queryItems ?? []).compactMap { item in
+                item.value.map { (item.name, $0) }
             }
+        )
+        XCTAssertEqual(queryMap["client_id"], "ding_client_test")
+        XCTAssertEqual(queryMap["redirect_uri"], "https://weshirt.laoker.cc/auth/ios-callback")
+        XCTAssertEqual(queryMap["response_type"], "code")
+        XCTAssertEqual(queryMap["scope"], "openid")
+        XCTAssertEqual(queryMap["prompt"], "consent")
+        XCTAssertEqual(queryMap["state"], "state_secret_12345")
+
+        // Empty clientId or non-HTTPS redirectUri is rejected before opening a session.
+        XCTAssertThrowsError(
+            try DingTalkAuthBridge.buildWebAuthURL(
+                for: DingTalkAuthRequest(clientId: "", redirectUri: "https://weshirt.laoker.cc/auth/ios-callback", state: "state_secret_12345")
+            )
+        )
+        XCTAssertThrowsError(
+            try DingTalkAuthBridge.buildWebAuthURL(
+                for: DingTalkAuthRequest(clientId: "ding_client_test", redirectUri: "http://insecure.example/cb", state: "state_secret_12345")
+            )
+        )
+
+        // Valid custom scheme callback (from ASWebAuthenticationSession redirect) parses cleanly.
+        let customSchemeURL = URL(string: "weshirt://auth/callback?authCode=code_web_123&state=state_secret_12345")!
+        let customCallback = try DingTalkAuthBridge.parseCallbackURL(
+            customSchemeURL,
+            expectedHost: "weshirt.laoker.cc",
+            expectedState: "state_secret_12345",
+            issuedAt: issuedAt,
+            now: issuedAt.addingTimeInterval(15)
+        )
+        XCTAssertEqual(customCallback?.authCode, "code_web_123")
+        XCTAssertEqual(customCallback?.state, "state_secret_12345")
+
+        // User cancellation via custom scheme maps to .cancelled.
+        let cancelledURL = URL(string: "weshirt://auth/callback?error=access_denied&state=state_secret_12345")!
+        XCTAssertThrowsError(
+            try DingTalkAuthBridge.parseCallbackURL(
+                cancelledURL,
+                expectedHost: "weshirt.laoker.cc",
+                expectedState: "state_secret_12345",
+                issuedAt: issuedAt,
+                now: issuedAt.addingTimeInterval(15)
+            )
+        ) { error in
+            XCTAssertEqual(error as? DingTalkAuthError, .cancelled)
         }
 
-        // Valid same-origin Universal Link callback parses cleanly.
+        // Valid same-origin Universal Link callback still parses cleanly.
         let validURL = URL(string: "https://weshirt.laoker.cc/auth/ios-callback?authCode=code_abc&state=state_secret_12345")!
         let callback = try DingTalkAuthBridge.parseCallbackURL(
             validURL,
@@ -184,8 +226,20 @@ final class NotificationsAndThemeTests: XCTestCase {
             )
         )
 
+        // Unrelated custom path ignored (returns nil).
+        let wrongCustomPathURL = URL(string: "weshirt://other/path?authCode=code_abc&state=state_secret_12345")!
+        XCTAssertNil(
+            try DingTalkAuthBridge.parseCallbackURL(
+                wrongCustomPathURL,
+                expectedHost: "weshirt.laoker.cc",
+                expectedState: "state_secret_12345",
+                issuedAt: issuedAt,
+                now: issuedAt.addingTimeInterval(15)
+            )
+        )
+
         // State mismatch rejected.
-        let wrongStateURL = URL(string: "https://weshirt.laoker.cc/auth/ios-callback?authCode=code_abc&state=tampered")!
+        let wrongStateURL = URL(string: "weshirt://auth/callback?authCode=code_abc&state=tampered")!
         XCTAssertThrowsError(
             try DingTalkAuthBridge.parseCallbackURL(
                 wrongStateURL,
@@ -201,7 +255,7 @@ final class NotificationsAndThemeTests: XCTestCase {
         // Expired (> 300s) rejected.
         XCTAssertThrowsError(
             try DingTalkAuthBridge.parseCallbackURL(
-                validURL,
+                customSchemeURL,
                 expectedHost: "weshirt.laoker.cc",
                 expectedState: "state_secret_12345",
                 issuedAt: issuedAt,

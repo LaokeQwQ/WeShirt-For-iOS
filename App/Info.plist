@@ -60,9 +60,10 @@
       <key>CFBundleTypeRole</key>
       <string>Editor</string>
       <key>CFBundleURLName</key>
-      <string>com.laoke.weshirt.dingtalk</string>
+      <string>com.laoke.weshirt.auth</string>
       <key>CFBundleURLSchemes</key>
       <array>
+        <string>weshirt</string>
         <string>$(WESHIRT_DINGTALK_SCHEME)</string>
       </array>
     </dict>

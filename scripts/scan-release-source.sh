@@ -31,7 +31,7 @@ check_absent "Hardcoded Apple Team ID in ExportOptions" "<key>teamID</key>" Conf
 
 # 2. Enforce iOS security & architectural invariants
 check_absent "Forbidden Keychain Sharing in Widget Extension" "keychain-access-groups" Widgets/WeShirtWidgets.entitlements
-check_absent "Forbidden web/Safari fallback in DingTalk auth" "ASWebAuthenticationSession|SFSafariViewController|WKWebView" App/Platform/DingTalk
+check_absent "Forbidden embedded WebView in DingTalk auth" "SFSafariViewController|WKWebView" App/Platform/DingTalk
 
 # 3. Verify ITSAppUsesNonExemptEncryption = false in App/Info.plist
 if ! plutil -extract ITSAppUsesNonExemptEncryption raw App/Info.plist 2>/dev/null | grep -qx "false"; then

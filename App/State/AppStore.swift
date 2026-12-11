@@ -556,10 +556,6 @@ public final class AppStore {
         defer { isLoggingIn = false }
 
         do {
-            guard dingTalkBridge.isDingTalkInstalled else {
-                throw DingTalkAuthError.notInstalled
-            }
-
             let prepared = try await loginPreparation.prepare()
             let clientId = prepared.appId ?? ""
             let redirectUri = prepared.redirectUri
