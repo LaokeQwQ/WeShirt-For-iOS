@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(AuthenticationServices)
+import AuthenticationServices
+#endif
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -14,8 +17,9 @@ public struct DingTalkAuthRequest: Equatable, Sendable {
     public let state: String
     public let scope: String
     public let targetAppUniversalLink: String
-    /// Native-only login policy: web/Safari/WebView fallback is permanently disabled.
-    public let forbidWebAuth: Bool = true
+    /// Uses native DingTalk SDK when bundled and installed, otherwise falls back
+    /// to system `ASWebAuthenticationSession` OAuth with `weshirt://auth/callback`.
+    public let preferNativeSDK: Bool
     public let issuedAt: Date
 
     public init(
@@ -24,6 +28,7 @@ public struct DingTalkAuthRequest: Equatable, Sendable {
         state: String,
         scope: String = "openid",
         targetAppUniversalLink: String = DingTalkAuthRequest.standardUniversalLink,
+        preferNativeSDK: Bool = true,
         issuedAt: Date = Date()
     ) {
         self.clientId = clientId
@@ -31,6 +36,7 @@ public struct DingTalkAuthRequest: Equatable, Sendable {
         self.state = state
         self.scope = scope
         self.targetAppUniversalLink = targetAppUniversalLink
+        self.preferNativeSDK = preferNativeSDK
         self.issuedAt = issuedAt
     }
 }
@@ -64,7 +70,7 @@ public enum DingTalkAuthError: Error, Equatable, LocalizedError, Sendable {
         case .notInstalled:
             "未检测到钉钉客户端，请先安装钉钉后再登录。"
         case .sdkNotBundled:
-            "当前构建未集成钉钉官方 iOS 授权组件，请联系维护者重新打包。"
+            "当前构建未集成钉钉官方 iOS 授权组件。"
         case .unsupportedVersion:
             "当前钉钉版本过低，请更新钉钉客户端后再登录。"
         case .cancelled:
@@ -80,7 +86,7 @@ public enum DingTalkAuthError: Error, Equatable, LocalizedError, Sendable {
         case .concurrentRequest:
             "正在等待上一次钉钉授权返回，请稍候。"
         case .launchFailed(let detail):
-            "无法拉起钉钉客户端（\(detail)），请确认已安装最新钉钉。"
+            "无法发起钉钉授权（\(detail)），请稍后重试。"
         }
     }
 }
@@ -94,11 +100,32 @@ public protocol DingTalkAuthorizing: AnyObject {
     func handleApplicationDidBecomeActive()
 }
 
-/// Pure native DingTalk authorization bridge.
-/// Enforces `forbidWebAuth = true` and strictly refuses Safari / WebView fallback.
+#if canImport(AuthenticationServices) && canImport(UIKit)
+@MainActor
+private final class WebAuthPresentationContextProvider: NSObject, ASWebAuthenticationPresentationContextProviding {
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) {
+            return window
+        }
+        if let firstScene = scenes.first {
+            return UIWindow(windowScene: firstScene)
+        }
+        return ASPresentationAnchor()
+    }
+}
+#endif
+
+/// DingTalk authorization bridge.
+/// Uses the native DingTalk SDK when bundled and installed, and otherwise runs
+/// DingTalk OAuth 2.0 via system `ASWebAuthenticationSession` returning to
+/// `weshirt://auth/callback`, so self-signed builds without Universal Links or
+/// proprietary SDK binaries can sign in cleanly.
 @MainActor
 public final class DingTalkAuthBridge: DingTalkAuthorizing {
+    public static let callbackScheme = "weshirt"
     public static let callbackPathPrefix = "/auth/ios-callback"
+    public static let webAuthBaseURL = "https://login.dingtalk.com/oauth2/auth"
     public static let callbackMaxAgeSeconds: TimeInterval = 300
     public static let returnGraceNanoseconds: UInt64 = 1_500_000_000
 
@@ -111,6 +138,10 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
     private let clock: @Sendable () -> Date
     private var pending: PendingAuthorization?
     private var returnGraceTask: Task<Void, Never>?
+    #if canImport(AuthenticationServices) && canImport(UIKit)
+    private var activeWebSession: ASWebAuthenticationSession?
+    private var presentationContextProvider: WebAuthPresentationContextProvider?
+    #endif
 
     public init(
         expectedCallbackHost: String = "weshirt.laoker.cc",
@@ -133,17 +164,15 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
         guard pending == nil else {
             throw DingTalkAuthError.concurrentRequest
         }
-        guard isDingTalkInstalled else {
-            throw DingTalkAuthError.notInstalled
-        }
-        guard request.forbidWebAuth else {
-            throw DingTalkAuthError.launchFailed("禁止回退浏览器授权")
-        }
 
         return try await withCheckedThrowingContinuation { continuation in
             pending = PendingAuthorization(request: request, continuation: continuation)
             do {
-                try launchNativeDingTalkSDK(request)
+                if request.preferNativeSDK && Self.hasBundledNativeSDK && isDingTalkInstalled {
+                    try launchNativeDingTalkSDK(request)
+                } else {
+                    try launchWebAuthenticationSession(request)
+                }
             } catch {
                 finishPending(with: .failure(error))
             }
@@ -173,20 +202,37 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
         }
     }
 
-    /// Starts the 1.5-second grace window when returning from DingTalk without an immediate callback.
+    /// Invoked when the app returns to foreground while an external native SDK
+    /// authorization is pending. Ignored while an in-app web auth sheet is active.
     public func handleApplicationDidBecomeActive() {
+        #if canImport(AuthenticationServices) && canImport(UIKit)
+        if activeWebSession != nil { return }
+        #endif
         guard pending != nil else { return }
         returnGraceTask?.cancel()
-        returnGraceTask = Task { @MainActor [weak self] in
+        returnGraceTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: Self.returnGraceNanoseconds)
-            guard let self, !Task.isCancelled, self.pending != nil else { return }
+            guard !Task.isCancelled, let self, self.pending != nil else { return }
             self.finishPending(with: .failure(DingTalkAuthError.callbackTimeout))
         }
+    }
+
+    private static var hasBundledNativeSDK: Bool {
+        #if canImport(DTAuthorizeSDK) && canImport(UIKit)
+        true
+        #else
+        false
+        #endif
     }
 
     private func finishPending(with result: Result<DingTalkAuthCallback, Error>) {
         returnGraceTask?.cancel()
         returnGraceTask = nil
+        #if canImport(AuthenticationServices) && canImport(UIKit)
+        activeWebSession?.cancel()
+        activeWebSession = nil
+        presentationContextProvider = nil
+        #endif
         guard let active = pending else { return }
         pending = nil
         active.continuation.resume(with: result)
@@ -215,6 +261,108 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
         #endif
     }
 
+    private func launchWebAuthenticationSession(_ request: DingTalkAuthRequest) throws {
+        let authURL = try Self.buildWebAuthURL(for: request)
+        #if canImport(AuthenticationServices) && canImport(UIKit)
+        let provider = WebAuthPresentationContextProvider()
+        let session = ASWebAuthenticationSession(
+            url: authURL,
+            callbackURLScheme: Self.callbackScheme
+        ) { [weak self] callbackURL, error in
+            let capturedURL = callbackURL
+            let capturedCode = (error as? ASWebAuthenticationSessionError)?.code
+            let capturedDesc = error?.localizedDescription
+            Task { @MainActor [weak self] in
+                self?.handleWebAuthCompletion(
+                    callbackURL: capturedURL,
+                    errorCode: capturedCode,
+                    errorDescription: capturedDesc
+                )
+            }
+        }
+        session.presentationContextProvider = provider
+        session.prefersEphemeralWebBrowserSession = false
+        self.presentationContextProvider = provider
+        self.activeWebSession = session
+        guard session.start() else {
+            throw DingTalkAuthError.launchFailed("无法打开系统登录页")
+        }
+        #else
+        throw DingTalkAuthError.launchFailed("当前平台不支持系统登录页")
+        #endif
+    }
+
+    #if canImport(AuthenticationServices) && canImport(UIKit)
+    private func handleWebAuthCompletion(
+        callbackURL: URL?,
+        errorCode: ASWebAuthenticationSessionError.Code?,
+        errorDescription: String?
+    ) {
+        guard let active = pending else { return }
+
+        if let callbackURL {
+            do {
+                guard let parsed = try Self.parseCallbackURL(
+                    callbackURL,
+                    expectedHost: expectedCallbackHost,
+                    expectedState: active.request.state,
+                    issuedAt: active.request.issuedAt,
+                    now: clock()
+                ) else {
+                    finishPending(with: .failure(DingTalkAuthError.invalidCallback))
+                    return
+                }
+                finishPending(with: .success(parsed))
+            } catch {
+                finishPending(with: .failure(error))
+            }
+            return
+        }
+
+        if errorCode == .canceledLogin {
+            finishPending(with: .failure(DingTalkAuthError.cancelled))
+        } else {
+            finishPending(with: .failure(DingTalkAuthError.launchFailed(errorDescription ?? "授权会话异常结束")))
+        }
+    }
+    #endif
+
+    /// Builds the official DingTalk OAuth 2.0 authorization URL matching the backend contract.
+    public static func buildWebAuthURL(for request: DingTalkAuthRequest) throws -> URL {
+        let clientId = request.clientId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let redirectUri = request.redirectUri.trimmingCharacters(in: .whitespacesAndNewlines)
+        let state = request.state.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scope = request.scope.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !clientId.isEmpty else {
+            throw DingTalkAuthError.launchFailed("钉钉应用标识为空")
+        }
+        guard let parsedRedirect = URL(string: redirectUri),
+              parsedRedirect.scheme?.lowercased() == "https",
+              parsedRedirect.host?.isEmpty == false else {
+            throw DingTalkAuthError.launchFailed("回调地址无效")
+        }
+        guard !state.isEmpty else {
+            throw DingTalkAuthError.launchFailed("登录校验状态缺失")
+        }
+
+        guard var components = URLComponents(string: webAuthBaseURL) else {
+            throw DingTalkAuthError.launchFailed("授权地址构造失败")
+        }
+        components.queryItems = [
+            URLQueryItem(name: "redirect_uri", value: redirectUri),
+            URLQueryItem(name: "response_type", value: "code"),
+            URLQueryItem(name: "client_id", value: clientId),
+            URLQueryItem(name: "scope", value: scope.isEmpty ? "openid" : scope),
+            URLQueryItem(name: "prompt", value: "consent"),
+            URLQueryItem(name: "state", value: state),
+        ]
+        guard let url = components.url else {
+            throw DingTalkAuthError.launchFailed("授权地址无效")
+        }
+        return url
+    }
+
     #if canImport(UIKit)
     private static func topViewController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -227,8 +375,9 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
     }
     #endif
 
-    /// Parses and validates either a Universal Link callback (`https://<host>/auth/ios-callback*`)
-    /// or a DingTalk SDK scheme callback. Returns `nil` for unrelated URLs.
+    /// Parses and validates a Universal Link callback (`https://<host>/auth/ios-callback*`),
+    /// custom scheme callback (`weshirt://auth/callback*`), or DingTalk SDK scheme callback.
+    /// Returns `nil` for unrelated URLs.
     public static func parseCallbackURL(
         _ url: URL,
         expectedHost: String = "weshirt.laoker.cc",
@@ -245,10 +394,13 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
         let isUniversalCallback = scheme == "https"
             && host == expectedHost.lowercased()
             && components.path.hasPrefix(callbackPathPrefix)
-        let isSDKSchemeCallback = scheme != "https" && scheme != "http"
+        let isCustomAuthCallback = scheme == callbackScheme
+            && host == "auth"
+            && components.path.hasPrefix("/callback")
+        let isSDKSchemeCallback = scheme != "https" && scheme != "http" && scheme != callbackScheme
             && (components.queryItems?.contains(where: { $0.name == "authCode" || $0.name == "code" || $0.name == "error" }) == true)
 
-        guard isUniversalCallback || isSDKSchemeCallback else {
+        guard isUniversalCallback || isCustomAuthCallback || isSDKSchemeCallback else {
             return nil
         }
 
