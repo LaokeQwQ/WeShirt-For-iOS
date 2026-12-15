@@ -36,6 +36,25 @@ final class AppTestMockURLProtocol: URLProtocol, @unchecked Sendable {
         registry.set(host: host, handler: handler)
     }
 
+    static func extractBody(from request: URLRequest) -> Data {
+        if let body = request.httpBody {
+            return body
+        }
+        guard let stream = request.httpBodyStream else {
+            return Data()
+        }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count <= 0 { break }
+            data.append(buffer, count: count)
+        }
+        return data
+    }
+
     static func unregister(host: String) {
         registry.remove(host: host)
     }
@@ -393,4 +412,122 @@ final class AppStoreColdStartAndPickupTests: XCTestCase {
         XCTAssertNil(store.appGroupStore.load())
         XCTAssertTrue(store.liveActivityManager.activeTaskIds.isEmpty)
     }
+
+    private func makeLoginStore(defaults: UserDefaults, bridge: MockDingTalkAuthBridge, host: String) -> AppStore {
+        AppTestMockURLProtocol.register(host: host) { request in
+            let url = try XCTUnwrap(request.url)
+            let ok = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            switch (request.httpMethod ?? "", url.path) {
+            case ("POST", "/api/mobile/auth/challenge"):
+                let data = AppTestMockURLProtocol.extractBody(from: request)
+                let body = try JSONDecoder().decode(NativeLoginChallengeRequest.self, from: data)
+                let challenge = NativeLoginChallengeResponse(
+                    challengeId: String(repeating: "A", count: 43),
+                    state: body.state,
+                    expiresIn: 180,
+                    provider: .init(clientId: "ding-client-test", redirectUri: "")
+                )
+                return (ok, try JSONEncoder().encode(challenge))
+            case ("POST", "/api/mobile/auth/exchange"):
+                let data = AppTestMockURLProtocol.extractBody(from: request)
+                let body = try JSONDecoder().decode(MobileAuthExchangeRequest.self, from: data)
+                if body.authCode == "code-not-in-org" {
+                    let forbidden = HTTPURLResponse(
+                        url: url, statusCode: 403, httpVersion: nil, headerFields: ["X-Event-ID": "evt_org_403"]
+                    )!
+                    return (forbidden, Data(#"{"error":{"code":"account_not_in_org","message":"请先加入钉钉组织"}}"#.utf8))
+                }
+                let tokens = MobileAuthTokensResponse(
+                    accessToken: "ma1.sess-login.a1", refreshToken: "mr1.sess-login.r1", sessionId: "sess-login",
+                    user: UserProfile(id: "u-login", nick: "同学", dormBuilding: "guiyuan")
+                )
+                return (ok, try JSONEncoder().encode(tokens))
+            case ("GET", "/api/site"):
+                let site = SiteConfig(dingTalkJoinUrl: "https://h5.dingtalk.com/invite-page/index.html?corpId=dingdemo12345678&inviteCode=SampleInvite123")
+                return (ok, try JSONEncoder().encode(site))
+            case ("GET", "/api/auth/me"):
+                return (ok, Data(#"{"user":{"id":"u-login","nick":"同学","dormBuilding":"guiyuan"}}"#.utf8))
+            case ("GET", "/api/machines"):
+                return (ok, Data(#"{"board":{"dormBuilding":"guiyuan","floors":[]}}"#.utf8))
+            default:
+                return (ok, Data(#"{"ok":true}"#.utf8))
+            }
+        }
+        return AppStore(
+            endpoint: ServiceEndpoint(baseURL: URL(string: "https://\(host)")!),
+            sessionStore: InMemorySessionStore(installationId: "inst_auth_1234567890"),
+            dingTalkBridge: bridge,
+            defaults: defaults
+        )
+    }
+
+    func testDingTalkLoginCancelClearsChallengeAndOrgGuideLifecycle() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = "auth-\(UUID().uuidString.lowercased()).weshirt.local"
+        defer { AppTestMockURLProtocol.unregister(host: host) }
+        let bridge = MockDingTalkAuthBridge()
+        let store = makeLoginStore(defaults: defaults, bridge: bridge, host: host)
+
+        await store.startDingTalkLogin()
+        XCTAssertEqual(store.authError, DingTalkAuthError.cancelled.localizedDescription)
+        XCTAssertNil(store.authAPIError)
+        XCTAssertFalse(store.isLoggingIn)
+        let first = try XCTUnwrap(bridge.requests.first)
+        XCTAssertEqual(first.redirectUri, "https://\(host)/auth/ios-callback")
+
+        bridge.authCode = "code-not-in-org"
+        await store.startDingTalkLogin()
+        XCTAssertEqual(bridge.requests.count, 2)
+        XCTAssertNotEqual(first.state, bridge.requests.last?.state)
+        XCTAssertFalse(store.isLoggedIn)
+        XCTAssertTrue(store.showDingTalkOrganizationGuide)
+        XCTAssertEqual(store.authAPIError?.status, 403)
+        XCTAssertEqual(store.authAPIError?.eventId, "evt_org_403")
+        XCTAssertNotNil(store.site?.dingTalkOrganizationInvite)
+        XCTAssertEqual(store.dingTalkLoginButtonTitle(), "已加入，重新登录")
+
+        bridge.authCode = "code-ok"
+        await store.startDingTalkLogin()
+        XCTAssertTrue(store.isLoggedIn)
+        XCTAssertFalse(store.showDingTalkOrganizationGuide)
+        XCTAssertNil(store.authError)
+        XCTAssertNil(store.authAPIError)
+        XCTAssertEqual(store.dingTalkLoginButtonTitle(), "使用钉钉登录")
+    }
+
+    func testStandaloneUniversalLinkAuthCallbackCompletesLoginAndUpdatesRoom() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = "ul-\(UUID().uuidString.lowercased()).weshirt.local"
+        defer { AppTestMockURLProtocol.unregister(host: host) }
+        let store = makeLoginStore(defaults: defaults, bridge: MockDingTalkAuthBridge(), host: host)
+        let prepared = try await store.loginPreparation.prepare()
+        let callback = "https://\(host)/auth/ios-callback"
+        await store.handleIncomingURL(URL(string: "\(callback)?error=access_denied&state=stale")!)
+        XCTAssertNil(store.authError)
+        await store.handleIncomingURL(URL(string: "\(callback)?authCode=&code=standalone-code&state=\(prepared.state)")!)
+        XCTAssertTrue(store.isLoggedIn)
+        XCTAssertTrue(store.authReady)
+        XCTAssertFalse(store.sessionRestoring)
+        XCTAssertEqual(store.profile?.id, "u-login")
+        XCTAssertEqual(store.board?.dormBuilding, "guiyuan")
+        XCTAssertNil(store.authError)
+    }
+}
+
+@MainActor
+private final class MockDingTalkAuthBridge: DingTalkAuthorizing {
+    let isDingTalkInstalled = false
+    var requests: [DingTalkAuthRequest] = []
+    var authCode: String?
+
+    func startAuthorization(_ request: DingTalkAuthRequest) async throws -> DingTalkAuthCallback {
+        requests.append(request)
+        guard let authCode else { throw DingTalkAuthError.cancelled }
+        return DingTalkAuthCallback(authCode: authCode, state: request.state)
+    }
+
+    func handleIncomingURL(_ url: URL) -> Bool { false }
+    func handleApplicationDidBecomeActive() {}
 }

@@ -82,7 +82,8 @@ public enum UniversalLinkRouter {
         let path = components.path
         if path == "/auth/ios-callback" || path.hasPrefix("/auth/ios-callback/") {
             let items = components.queryItems ?? []
-            let authCode = items.first(where: { $0.name == "authCode" || $0.name == "code" })?.value
+            let authCode = items.first(where: { $0.name == "authCode" && !($0.value ?? "").isEmpty })?.value
+                ?? items.first(where: { $0.name == "code" && !($0.value ?? "").isEmpty })?.value
             let state = items.first(where: { $0.name == "state" })?.value
             let error = items.first(where: { $0.name == "error" })?.value
             let errorDescription = items.first(where: { $0.name == "error_description" || $0.name == "message" })?.value

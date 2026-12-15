@@ -222,6 +222,10 @@ struct MachineDetailHalfSheet: View {
 
     @ViewBuilder
     private func statusAndNoticesSection(machine: MachineSnapshot, status: MachineBoardStatus) -> some View {
+        if !store.isLoggedIn && (store.isLoggingIn || store.authError != nil) {
+            DingTalkLoginPrompt(store: store)
+        }
+
         if let err = actionError {
             WeShirtErrorBanner(
                 message: err.message,

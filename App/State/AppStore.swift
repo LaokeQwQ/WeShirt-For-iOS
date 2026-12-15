@@ -53,7 +53,8 @@ public final class AppStore {
     public var access: AccessPermissions?
     public var rawPermissionsJSON: JSONValue?
     public var authError: String?
-    public private(set) var showDingTalkOrganizationGuide = false
+    public private(set) var authAPIError: APIError?
+    public var showDingTalkOrganizationGuide: Bool { authAPIError?.requiresDingTalkOrganization == true }
     public private(set) var isCheckingDingTalkMembership = false
     public private(set) var isLoadingDingTalkInvite = false
 
@@ -440,7 +441,7 @@ public final class AppStore {
                 }
             }
             assignIfChanged(\.isLoggedIn, true)
-            assignIfChanged(\.authError, nil)
+            clearLoginFeedback()
 
             if selectedDorm == nil && !loadedProfile.dormBuilding.isEmpty {
                 selectedDorm = loadedProfile.dormBuilding
@@ -548,26 +549,47 @@ public final class AppStore {
 
     // MARK: - DingTalk Native Login & Universal Links
 
+    func dingTalkLoginButtonTitle(defaultTitle: String = "使用钉钉登录") -> String {
+        if isCheckingDingTalkMembership { return "正在核验组织身份……" }
+        if isLoggingIn { return "正在登录……" }
+        if showDingTalkOrganizationGuide { return "已加入，重新登录" }
+        return defaultTitle
+    }
+
+    private func clearLoginFeedback() {
+        assignIfChanged(\.authError, nil)
+        assignIfChanged(\.authAPIError, nil)
+    }
+
     public func startDingTalkLogin() async {
+        await performDingTalkLogin(callback: nil)
+    }
+
+    private func requestDingTalkAuthorization() async throws -> DingTalkAuthCallback {
+        let prepared = try await loginPreparation.prepare()
+        let redirect = prepared.redirectUri?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let request = DingTalkAuthRequest(
+            clientId: prepared.appId ?? "",
+            redirectUri: redirect.isEmpty ? "\(apiClient.endpoint.originString)/auth/ios-callback" : redirect,
+            state: prepared.state,
+            issuedAt: prepared.createdAt
+        )
+        return try await dingTalkBridge.startAuthorization(request)
+    }
+
+    private func performDingTalkLogin(callback incoming: DingTalkAuthCallback?) async {
         guard !isLoggingIn else { return }
         isLoggingIn = true
-        authError = nil
-        showDingTalkOrganizationGuide = false
+        clearLoginFeedback()
         defer { isLoggingIn = false }
 
         do {
-            let prepared = try await loginPreparation.prepare()
-            let clientId = prepared.appId ?? ""
-            let redirectUri = prepared.redirectUri
-                ?? "\(apiClient.endpoint.originString)/auth/ios-callback"
-
-            let authRequest = DingTalkAuthRequest(
-                clientId: clientId,
-                redirectUri: redirectUri,
-                state: prepared.state
-            )
-
-            let callback = try await dingTalkBridge.startAuthorization(authRequest)
+            let callback: DingTalkAuthCallback
+            if let incoming {
+                callback = incoming
+            } else {
+                callback = try await requestDingTalkAuthorization()
+            }
             let validated = try await loginPreparation.consumeAndValidateCallback(
                 authCode: callback.authCode,
                 state: callback.state
@@ -581,11 +603,13 @@ public final class AppStore {
             self.profile = storedSession.cachedProfile
             self.authReady = true
             self.sessionRestoring = false
-            self.authError = nil
 
             await refreshAccountAndTasks()
             await refreshPublicRoom(force: true)
         } catch {
+            if incoming == nil && (error as? DingTalkAuthError) != .concurrentRequest {
+                await loginPreparation.clear()
+            }
             await presentDingTalkLoginFailure(error)
         }
     }
@@ -609,8 +633,8 @@ public final class AppStore {
             return
         }
         authError = apiError.formattedDisplayText
+        authAPIError = apiError
         lastErrorEventId = apiError.eventId
-        showDingTalkOrganizationGuide = apiError.requiresDingTalkOrganization
         if showDingTalkOrganizationGuide && site?.dingTalkOrganizationInvite == nil {
             isLoadingDingTalkInvite = true
             defer { isLoadingDingTalkInvite = false }
@@ -636,11 +660,15 @@ public final class AppStore {
 
         switch route {
         case let .authCallback(authCode, state, error, errorDescription):
+            guard !isLoggingIn, !isLoggedIn, let state else { return }
             if let error, !error.isEmpty {
-                self.authError = errorDescription ?? "钉钉授权失败（\(error)）"
-                self.showDingTalkOrganizationGuide = false
-            } else if let authCode, let state {
-                await completeStandaloneAuthCallback(authCode: authCode, state: state)
+                guard let prepared = await loginPreparation.currentPrepared(),
+                      PKCEGenerator.constantTimeEqual(prepared.state, state), !isLoggingIn else { return }
+                await loginPreparation.clear()
+                clearLoginFeedback()
+                authError = errorDescription ?? "钉钉授权失败（\(error)）"
+            } else if let authCode {
+                await performDingTalkLogin(callback: DingTalkAuthCallback(authCode: authCode, state: state))
             }
         case let .invite(ticket):
             self.pendingInviteTicket = ticket
@@ -659,24 +687,6 @@ public final class AppStore {
         case .deprecatedSkillLink:
             self.selectedTab = .assistant
             self.deepLinkNotice = "旧版技能链接已下线，请在「我的 → AI 助手」配置 MCP 服务。"
-        }
-    }
-
-    private func completeStandaloneAuthCallback(authCode: String, state: String) async {
-        do {
-            let validated = try await loginPreparation.consumeAndValidateCallback(
-                authCode: authCode,
-                state: state
-            )
-            let tokens = try await exchangeDingTalkLogin(validated)
-            try await tokenCoordinator.saveNewLogin(tokens.toStoredSession(now: clock.now()))
-            self.isLoggedIn = true
-            self.authReady = true
-            self.authError = nil
-            self.showDingTalkOrganizationGuide = false
-            await refreshAccountAndTasks()
-        } catch {
-            await presentDingTalkLoginFailure(error)
         }
     }
 
@@ -715,6 +725,7 @@ public final class AppStore {
         isLoggedIn = false
         sessionRestoring = false
         authReady = true
+        clearLoginFeedback()
         profile = nil
         access = nil
         rawPermissionsJSON = nil

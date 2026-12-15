@@ -83,7 +83,8 @@ WeShirt-For-iOS/
   WESHIRT_DINGTALK_SCHEME = your-dingtalk-url-scheme
   ```
 
-- **登录与推送说明**：登录仅通过官方钉钉客户端完成授权，不提供网页回退；正式 APNs 推送、灵动岛远程更新与 Universal Links 需在 Apple Developer 后台配置推送密钥、App Group 与关联域名，并在服务端配置对应环境变量。
+- **钉钉登录**：构建已集成 `DTAuthorizeSDK` 且设备已安装钉钉时，优先通过钉钉客户端授权。其他情况下，应用使用 `ASWebAuthenticationSession` 打开系统授权页，通过 `weshirt://auth/callback` 返回应用。
+- **推送与关联域名**：正式 APNs 推送、灵动岛远程更新与 Universal Links 需在 Apple Developer 后台配置推送密钥、App Group 与关联域名，并在服务端配置对应环境变量。
 
 ## 致谢
 

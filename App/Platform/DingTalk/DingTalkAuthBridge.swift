@@ -105,10 +105,16 @@ public protocol DingTalkAuthorizing: AnyObject {
 private final class WebAuthPresentationContextProvider: NSObject, ASWebAuthenticationPresentationContextProviding {
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        if let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) {
+        let activeScenes = scenes.filter { $0.activationState == .foregroundActive }
+        let candidateScenes = activeScenes.isEmpty ? scenes : activeScenes
+        let windows = candidateScenes.flatMap(\.windows)
+        if let window = windows.first(where: \.isKeyWindow) {
             return window
         }
-        if let firstScene = scenes.first {
+        if let visibleWindow = windows.first(where: { !$0.isHidden }) ?? windows.first {
+            return visibleWindow
+        }
+        if let firstScene = candidateScenes.first {
             return UIWindow(windowScene: firstScene)
         }
         return ASPresentationAnchor()
@@ -140,6 +146,7 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
     private var returnGraceTask: Task<Void, Never>?
     #if canImport(AuthenticationServices) && canImport(UIKit)
     private var activeWebSession: ASWebAuthenticationSession?
+    private var activeWebSessionID: UUID?
     private var presentationContextProvider: WebAuthPresentationContextProvider?
     #endif
 
@@ -196,6 +203,9 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
             }
             finishPending(with: .success(callback))
             return true
+        } catch DingTalkAuthError.stateMismatch {
+            // A late URL from an earlier login must not end the current session.
+            return false
         } catch {
             finishPending(with: .failure(error))
             return true
@@ -231,6 +241,7 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
         #if canImport(AuthenticationServices) && canImport(UIKit)
         activeWebSession?.cancel()
         activeWebSession = nil
+        activeWebSessionID = nil
         presentationContextProvider = nil
         #endif
         guard let active = pending else { return }
@@ -265,6 +276,7 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
         let authURL = try Self.buildWebAuthURL(for: request)
         #if canImport(AuthenticationServices) && canImport(UIKit)
         let provider = WebAuthPresentationContextProvider()
+        let sessionID = UUID()
         let session = ASWebAuthenticationSession(
             url: authURL,
             callbackURLScheme: Self.callbackScheme
@@ -274,6 +286,7 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
             let capturedDesc = error?.localizedDescription
             Task { @MainActor [weak self] in
                 self?.handleWebAuthCompletion(
+                    sessionID: sessionID,
                     callbackURL: capturedURL,
                     errorCode: capturedCode,
                     errorDescription: capturedDesc
@@ -284,6 +297,7 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
         session.prefersEphemeralWebBrowserSession = false
         self.presentationContextProvider = provider
         self.activeWebSession = session
+        self.activeWebSessionID = sessionID
         guard session.start() else {
             throw DingTalkAuthError.launchFailed("无法打开系统登录页")
         }
@@ -294,11 +308,12 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
 
     #if canImport(AuthenticationServices) && canImport(UIKit)
     private func handleWebAuthCompletion(
+        sessionID: UUID,
         callbackURL: URL?,
         errorCode: ASWebAuthenticationSessionError.Code?,
         errorDescription: String?
     ) {
-        guard let active = pending else { return }
+        guard sessionID == activeWebSessionID, let active = pending else { return }
 
         if let callbackURL {
             do {
@@ -375,8 +390,7 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
     }
     #endif
 
-    /// Parses and validates a Universal Link callback (`https://<host>/auth/ios-callback*`),
-    /// custom scheme callback (`weshirt://auth/callback*`), or DingTalk SDK scheme callback.
+    /// Accepts the Universal Link and web callback paths, their subpaths, or an SDK callback.
     /// Returns `nil` for unrelated URLs.
     public static func parseCallbackURL(
         _ url: URL,
@@ -391,12 +405,13 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
 
         let scheme = (components.scheme ?? "").lowercased()
         let host = (components.host ?? "").lowercased()
+        let path = components.path
         let isUniversalCallback = scheme == "https"
             && host == expectedHost.lowercased()
-            && components.path.hasPrefix(callbackPathPrefix)
+            && (path == callbackPathPrefix || path.hasPrefix(callbackPathPrefix + "/"))
         let isCustomAuthCallback = scheme == callbackScheme
             && host == "auth"
-            && components.path.hasPrefix("/callback")
+            && (path == "/callback" || path.hasPrefix("/callback/"))
         let isSDKSchemeCallback = scheme != "https" && scheme != "http" && scheme != callbackScheme
             && (components.queryItems?.contains(where: { $0.name == "authCode" || $0.name == "code" || $0.name == "error" }) == true)
 
@@ -409,13 +424,6 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
         }
 
         let items = components.queryItems ?? []
-        if let err = items.first(where: { $0.name == "error" })?.value?.lowercased(), !err.isEmpty {
-            if err == "access_denied" || err == "cancelled" || err == "cancel" {
-                throw DingTalkAuthError.cancelled
-            }
-            throw DingTalkAuthError.invalidCallback
-        }
-
         guard let returnedState = items.first(where: { $0.name == "state" })?.value,
               !returnedState.isEmpty else {
             throw DingTalkAuthError.invalidCallback
@@ -424,8 +432,15 @@ public final class DingTalkAuthBridge: DingTalkAuthorizing {
             throw DingTalkAuthError.stateMismatch
         }
 
-        let code = items.first(where: { $0.name == "authCode" })?.value
-            ?? items.first(where: { $0.name == "code" })?.value
+        if let err = items.first(where: { $0.name == "error" })?.value?.lowercased(), !err.isEmpty {
+            if err == "access_denied" || err == "cancelled" || err == "cancel" {
+                throw DingTalkAuthError.cancelled
+            }
+            throw DingTalkAuthError.invalidCallback
+        }
+
+        let code = items.first(where: { $0.name == "authCode" && !($0.value ?? "").isEmpty })?.value
+            ?? items.first(where: { $0.name == "code" && !($0.value ?? "").isEmpty })?.value
         guard let authCode = code, !authCode.isEmpty, authCode.count <= 2048 else {
             throw DingTalkAuthError.invalidCallback
         }

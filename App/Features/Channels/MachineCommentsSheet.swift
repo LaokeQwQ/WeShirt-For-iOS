@@ -34,16 +34,8 @@ struct MachineCommentsSheet: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
-                        Button {
-                            Task { await store.startDingTalkLogin() }
-                        } label: {
-                            Text(store.isLoggingIn ? "正在前往钉钉登录……" : "使用钉钉登录")
-                                .font(.headline)
-                                .frame(maxWidth: 220)
-                                .padding(.vertical, 10)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(store.isLoggingIn)
+                        DingTalkLoginPrompt(store: store)
+                            .padding(.horizontal, 24)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(WeShirtTheme.surfaceBackground(for: colorScheme))
