@@ -183,6 +183,20 @@ final class NotificationWidgetAndActivityTests: XCTestCase {
         XCTAssertEqual(activePlan.entries.last?.statusText, "即将完成 · 等待设备确认")
     }
 
+    func testCallbackPrefersNonemptyAuthCodeRegardlessOfQueryOrder() throws {
+        for (query, expected): (String, String?) in [
+            ("code=fallback&authCode=preferred", "preferred"),
+            ("authCode=&code=fallback", "fallback"),
+            ("authCode=&code=", nil),
+        ] {
+            let url = try XCTUnwrap(URL(string: "https://weshirt.laoker.cc/auth/ios-callback?\(query)&state=fixture"))
+            XCTAssertEqual(
+                UniversalLinkRouter.resolve(url: url),
+                .authCallback(authCode: expected, state: "fixture", error: nil, errorDescription: nil)
+            )
+        }
+    }
+
     func testUniversalLinkRouterEnforcesSameOriginAndRoutesCorrectly() {
         let authURL = URL(string: "https://weshirt.laoker.cc/auth/ios-callback?authCode=abc123&state=xyz789")!
         XCTAssertEqual(
