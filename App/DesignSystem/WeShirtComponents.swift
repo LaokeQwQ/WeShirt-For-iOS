@@ -1,4 +1,5 @@
 import SwiftUI
+import WeShirtCore
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -314,5 +315,63 @@ public struct AssistantRobotAvatar: View {
         }
         .frame(width: size, height: size)
         .accessibilityLabel("洗衣助手")
+    }
+}
+
+struct DingTalkLoginPrompt: View {
+    let store: AppStore
+    var buttonWidth: CGFloat = 220
+    var defaultTitle = "使用钉钉登录"
+    var showEventBanner = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if showEventBanner, let error = store.authAPIError {
+                WeShirtErrorBanner(message: error.message, statusCode: error.status, eventId: error.eventId)
+            } else if let message = store.authError, !message.isEmpty {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(WeShirtStatusColor.fault)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if store.showDingTalkOrganizationGuide {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("请用刚才授权的钉钉账号加入组织，加入后回到这里重新登录。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if let invite = store.site?.dingTalkOrganizationInvite {
+                        Link(destination: invite) {
+                            Label("打开钉钉组织邀请", systemImage: "person.badge.plus")
+                        }
+                        .buttonStyle(.bordered)
+                    } else if store.isLoadingDingTalkInvite {
+                        ProgressView("正在读取组织邀请")
+                            .controlSize(.small)
+                    } else {
+                        Text("请向管理员获取组织邀请。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Button {
+                Task { await store.startDingTalkLogin() }
+            } label: {
+                HStack(spacing: 8) {
+                    if store.isLoggingIn {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(store.dingTalkLoginButtonTitle(defaultTitle: defaultTitle))
+                        .font(.headline)
+                }
+                .frame(maxWidth: buttonWidth)
+                .padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(store.isLoggingIn)
+        }
     }
 }

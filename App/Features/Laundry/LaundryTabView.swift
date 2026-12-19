@@ -139,27 +139,8 @@ public struct LaundryTabView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
-                Button {
-                    Task { await store.startDingTalkLogin() }
-                } label: {
-                    Label("使用钉钉登录", systemImage: "person.badge.key.fill")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                }
-                .buttonStyle(.borderedProminent)
-                .padding(.horizontal, 24)
-
-                if let authError = store.authError, !authError.isEmpty {
-                    WeShirtErrorBanner(
-                        message: authError,
-                        statusCode: 0,
-                        eventId: store.lastErrorEventId ?? APIError.generateClientEventId()
-                    ) {
-                        Task { await store.startDingTalkLogin() }
-                    }
-                    .padding(.horizontal, 16)
-                }
+                DingTalkLoginPrompt(store: store, buttonWidth: .infinity, showEventBanner: true)
+                    .padding(.horizontal, 24)
             }
             .frame(maxWidth: .infinity)
         }

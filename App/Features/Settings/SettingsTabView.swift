@@ -325,64 +325,13 @@ public struct SettingsTabView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
 
-                if let authError = store.authError, !authError.isEmpty {
-                    Text(authError)
-                        .font(.footnote)
-                        .foregroundStyle(WeShirtStatusColor.fault)
-                }
+                DingTalkLoginPrompt(store: store, buttonWidth: .infinity)
 
-                if store.showDingTalkOrganizationGuide {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("请用刚才授权的钉钉账号加入组织，加入后回到这里重新登录。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        if let invite = store.site?.dingTalkOrganizationInvite {
-                            Link(destination: invite) {
-                                Label("打开钉钉组织邀请", systemImage: "person.badge.plus")
-                            }
-                            .buttonStyle(.bordered)
-                        } else if store.isLoadingDingTalkInvite {
-                            ProgressView("正在读取组织邀请")
-                                .controlSize(.small)
-                        } else {
-                            Text("请向管理员获取组织邀请。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                Button {
-                    Task { await store.startDingTalkLogin() }
-                } label: {
-                    HStack(spacing: 8) {
-                        if store.isLoggingIn {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: "person.badge.key.fill")
-                        }
-                        Text(dingTalkLoginTitle)
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(store.isLoggingIn)
-
-                Text("仅支持通过官方钉钉客户端完成授权。如尚未安装钉钉，请先在 App Store 安装后再登录。")
+                Text("登录时会打开钉钉客户端或系统授权页，无需提前安装钉钉。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
-    }
-
-    private var dingTalkLoginTitle: String {
-        if store.isCheckingDingTalkMembership { return "正在核验钉钉账号组织身份……" }
-        if store.isLoggingIn { return "正在登录……" }
-        if store.showDingTalkOrganizationGuide { return "已加入，重新登录" }
-        return "使用钉钉客户端登录"
     }
 
     // MARK: - Section 2: Building

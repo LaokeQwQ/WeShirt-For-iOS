@@ -556,11 +556,7 @@ struct InvitePreviewSheet: View {
                         .buttonStyle(.borderedProminent)
                         .frame(maxWidth: .infinity)
                     } else if !store.isLoggedIn {
-                        Button("请先登录钉钉以接受邀请") {
-                            Task { await store.startDingTalkLogin() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(store.isLoggingIn)
+                        DingTalkLoginPrompt(store: store, buttonWidth: .infinity, defaultTitle: "请先登录钉钉以接受邀请")
                     } else {
                         Button {
                             Task { await confirmAccept() }

@@ -72,21 +72,8 @@ struct ChannelsTabView: View {
                     .padding(.horizontal, 24)
             }
 
-            Button {
-                Task { await store.startDingTalkLogin() }
-            } label: {
-                HStack(spacing: 8) {
-                    if store.isLoggingIn {
-                        ProgressView().tint(.white).controlSize(.small)
-                    }
-                    Text(store.isLoggingIn ? "正在前往钉钉登录……" : "使用钉钉登录")
-                        .font(.headline)
-                }
-                .frame(maxWidth: 260)
-                .padding(.vertical, 12)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(store.isLoggingIn)
+            DingTalkLoginPrompt(store: store, buttonWidth: 260)
+                .padding(.horizontal, 24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(WeShirtTheme.surfaceBackground(for: colorScheme))

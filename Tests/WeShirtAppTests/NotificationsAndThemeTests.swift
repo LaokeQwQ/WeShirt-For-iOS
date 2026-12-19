@@ -188,6 +188,17 @@ final class NotificationsAndThemeTests: XCTestCase {
         XCTAssertEqual(customCallback?.authCode, "code_web_123")
         XCTAssertEqual(customCallback?.state, "state_secret_12345")
 
+        // Empty authCode falls back to non-empty code parameter on subpath callback.
+        let fallbackCodeURL = URL(string: "weshirt://auth/callback/done?authCode=&code=code_fallback_456&state=state_secret_12345")!
+        let fallbackCallback = try DingTalkAuthBridge.parseCallbackURL(
+            fallbackCodeURL,
+            expectedHost: "weshirt.laoker.cc",
+            expectedState: "state_secret_12345",
+            issuedAt: issuedAt,
+            now: issuedAt.addingTimeInterval(15)
+        )
+        XCTAssertEqual(fallbackCallback?.authCode, "code_fallback_456")
+
         // User cancellation via custom scheme maps to .cancelled.
         let cancelledURL = URL(string: "weshirt://auth/callback?error=access_denied&state=state_secret_12345")!
         XCTAssertThrowsError(
@@ -226,30 +237,28 @@ final class NotificationsAndThemeTests: XCTestCase {
             )
         )
 
-        // Unrelated custom path ignored (returns nil).
-        let wrongCustomPathURL = URL(string: "weshirt://other/path?authCode=code_abc&state=state_secret_12345")!
-        XCTAssertNil(
-            try DingTalkAuthBridge.parseCallbackURL(
-                wrongCustomPathURL,
-                expectedHost: "weshirt.laoker.cc",
-                expectedState: "state_secret_12345",
-                issuedAt: issuedAt,
-                now: issuedAt.addingTimeInterval(15)
-            )
-        )
+        for path in [
+            "weshirt://other/path",
+            "weshirt://auth/callback-evil",
+            "https://weshirt.laoker.cc/auth/ios-callback-evil",
+        ] {
+            let unrelated = try XCTUnwrap(URL(string: "\(path)?authCode=code_abc&state=state_secret_12345"))
+            XCTAssertNil(try DingTalkAuthBridge.parseCallbackURL(
+                unrelated, expectedState: request.state, issuedAt: issuedAt
+            ), path)
+        }
 
-        // State mismatch rejected.
-        let wrongStateURL = URL(string: "weshirt://auth/callback?authCode=code_abc&state=tampered")!
-        XCTAssertThrowsError(
-            try DingTalkAuthBridge.parseCallbackURL(
-                wrongStateURL,
-                expectedHost: "weshirt.laoker.cc",
-                expectedState: "state_secret_12345",
-                issuedAt: issuedAt,
-                now: issuedAt.addingTimeInterval(15)
-            )
-        ) { error in
-            XCTAssertEqual(error as? DingTalkAuthError, .stateMismatch)
+        // Idle bridge ignores incoming callback URLs cleanly.
+        let idleBridge = DingTalkAuthBridge(expectedCallbackHost: "weshirt.laoker.cc")
+        XCTAssertFalse(idleBridge.handleIncomingURL(customSchemeURL))
+
+        for query in ["authCode=code_abc", "error=access_denied"] {
+            let wrongState = try XCTUnwrap(URL(string: "weshirt://auth/callback?\(query)&state=tampered"))
+            XCTAssertThrowsError(try DingTalkAuthBridge.parseCallbackURL(
+                wrongState, expectedState: request.state, issuedAt: issuedAt
+            )) { error in
+                XCTAssertEqual(error as? DingTalkAuthError, .stateMismatch)
+            }
         }
 
         // Expired (> 300s) rejected.
